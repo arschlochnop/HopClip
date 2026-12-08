@@ -143,6 +143,28 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
         }
     }
 
+    public func fetchPreviewItem(id: Int64, maxTextChars: Int) async throws -> ClipItem? {
+        let fetchChars = max(1, maxTextChars) + 1
+        return try await databaseManager.dbPool.read { db in
+            try ClipItem.fetchOne(
+                db,
+                sql: """
+                    SELECT
+                        id, type,
+                        CASE WHEN text_content IS NULL THEN NULL ELSE SUBSTR(text_content, 1, ?) END AS text_content,
+                        preview_text, content_hash, source_bundle_id, source_app_name,
+                        created_at, last_used_at, use_count, is_pinned,
+                        byte_size, char_count, blob_path, rich_format,
+                        thumbnail_path, image_width, image_height,
+                        title, ocr_text, ocr_status, pin_shortcut
+                    FROM clips
+                    WHERE id = ?
+                    """,
+                arguments: [fetchChars, id]
+            )
+        }
+    }
+
     public func fetchItem(byHash hash: String) async throws -> ClipItem? {
         try await databaseManager.dbPool.read { db in
             try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE content_hash = ?", arguments: [hash])

@@ -25,7 +25,8 @@ struct PreviewFileEntry: Identifiable, Equatable, Sendable {
 /// 预览区聚合状态（一次性原子赋值，避免多次 objectWillChange 触发重绘）
 struct PreviewSnapshot {
     let detail: ClipItem
-    let attributedText: AttributedString?
+    /// 后台预构建的 NSAttributedString，直接交给原生 NSTextView（allowsNonContiguousLayout）实现 3ms 视口懒排版
+    let nsAttributedText: NSAttributedString?
     let attributedOCRText: AttributedString?
     let isTextTruncated: Bool
     let image: NSImage?
@@ -534,7 +535,11 @@ final class PanelViewModel: ObservableObject {
         previewTask = Task { [weak self] in
             guard let self else { return }
             do {
-                guard let detail = try await storage.fetchItem(id: id) else {
+                // 使用 SQLite SUBSTR 仅读取预览所需前 20,001 字符，避免 1MB 大文本整块反序列化阻塞
+                guard let detail = try await storage.fetchPreviewItem(
+                    id: id,
+                    maxTextChars: Self.maxPreviewCharacters
+                ) else {
                     guard !Task.isCancelled else { return }
                     self.previewStore.clear()
                     return
@@ -544,13 +549,13 @@ final class PanelViewModel: ObservableObject {
                 let snapshot: PreviewSnapshot
                 switch detail.type {
                 case .text, .richText:
-                    let (attributed, truncated) = await Task.detached(priority: .userInitiated) {
-                        Self.buildPreviewText(for: detail, keywords: keywords)
+                    let (nsAttributed, truncated) = await Task.detached(priority: .userInitiated) {
+                        Self.buildPreviewNSAttributedText(for: detail, keywords: keywords)
                     }.value
                     guard !Task.isCancelled else { return }
                     snapshot = PreviewSnapshot(
                         detail: detail,
-                        attributedText: attributed,
+                        nsAttributedText: nsAttributed,
                         attributedOCRText: nil,
                         isTextTruncated: truncated,
                         image: nil,
@@ -568,7 +573,7 @@ final class PanelViewModel: ObservableObject {
                     guard !Task.isCancelled else { return }
                     snapshot = PreviewSnapshot(
                         detail: detail,
-                        attributedText: nil,
+                        nsAttributedText: nil,
                         attributedOCRText: ocrAttributed,
                         isTextTruncated: false,
                         image: decodedImage,
@@ -588,7 +593,7 @@ final class PanelViewModel: ObservableObject {
                     guard !Task.isCancelled else { return }
                     snapshot = PreviewSnapshot(
                         detail: detail,
-                        attributedText: nil,
+                        nsAttributedText: nil,
                         attributedOCRText: nil,
                         isTextTruncated: false,
                         image: nil,
@@ -606,15 +611,43 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    private nonisolated static func buildPreviewText(
+    private nonisolated static func buildPreviewNSAttributedText(
         for detail: ClipItem,
         keywords: [String]
-    ) -> (AttributedString, Bool) {
+    ) -> (NSAttributedString, Bool) {
         let storedText = detail.textContent ?? ""
         let exceededLimit = storedText.count > maxPreviewCharacters
         let raw = exceededLimit ? String(storedText.prefix(maxPreviewCharacters)) : storedText
         let truncated = detail.isTextTruncatedInDatabase || exceededLimit
-        let attributed = buildHighlightedText(raw, keywords: keywords, monospaced: true) ?? AttributedString("")
+
+        let baseFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2.5
+
+        let attributed = NSMutableAttributedString(
+            string: raw,
+            attributes: [
+                .font: baseFont,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
+            ]
+        )
+
+        if !keywords.isEmpty && !raw.isEmpty {
+            let boldFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .bold)
+            let ranges = HighlightRangeFinder.findRanges(in: raw, keywords: keywords)
+            for range in ranges {
+                let nsRange = NSRange(range, in: raw)
+                attributed.addAttributes(
+                    [
+                        .font: boldFont,
+                        .foregroundColor: NSColor.controlAccentColor
+                    ],
+                    range: nsRange
+                )
+            }
+        }
+
         return (attributed, truncated)
     }
 

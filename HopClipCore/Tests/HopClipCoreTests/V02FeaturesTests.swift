@@ -184,4 +184,18 @@ final class V02FeaturesTests: XCTestCase {
 
         try await dbManager.verifyFTSIntegrity()
     }
+
+    func testFetchPreviewItemTruncatesLargeTextAtSQLiteLayerWithoutAffectingFullFetch() async throws {
+        let largeText = String(repeating: "LogEntry-中文日志-", count: 8_000) // ~112,000 chars
+        let saved = try await storage.save(ClipDraft(payload: .text(largeText)))
+
+        let preview = try await storage.fetchPreviewItem(id: saved.item.id, maxTextChars: 20_000)
+        XCTAssertNotNil(preview)
+        // SUBSTR(text_content, 1, 20001) 只取 20,001 字符，避免整块大文本读入内存
+        XCTAssertEqual(preview?.textContent?.count, 20_001)
+        XCTAssertEqual(preview?.charCount, largeText.count)
+
+        let full = try await storage.fetchItem(id: saved.item.id)
+        XCTAssertEqual(full?.textContent?.count, largeText.count)
+    }
 }

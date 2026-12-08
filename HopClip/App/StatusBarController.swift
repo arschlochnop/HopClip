@@ -15,11 +15,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     init(appState: AppRuntimeState) {
         self.appState = appState
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.menu = NSMenu()
         super.init()
 
-        // 明确不设置 .terminationOnRemoval，避免菜单栏空间不足或 Control Center 隐藏图标时误杀常驻进程
+        // 使用独立 autosaveName 避开 macOS 26 Control Center 可能缓存的旧 Item-0 隐藏状态，且不启用 terminationOnRemoval
+        statusItem.autosaveName = "HopClipMainStatusItem"
         statusItem.behavior = []
         statusItem.isVisible = true
         statusItem.menu = menu
@@ -43,15 +44,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func updateIcon(isPaused: Bool) {
         guard let button = statusItem.button else { return }
+        button.imagePosition = .imageOnly
         if isPaused {
             button.image = MenuBarIconFactory.pausedClipboardIcon
             button.toolTip = "HopClip（已暂停记录）"
         } else {
-            let icon = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "HopClip")
+            let config = NSImage.SymbolConfiguration(pointSize: 14.5, weight: .medium)
+            let icon = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "HopClip")?
+                .withSymbolConfiguration(config)
             icon?.isTemplate = true
             button.image = icon
             button.toolTip = "HopClip"
         }
+        statusItem.isVisible = true
     }
 
     // MARK: - NSMenuDelegate

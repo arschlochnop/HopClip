@@ -10,6 +10,17 @@
 		100000010000000000000001 /* HopClipApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000010000000000000001 /* HopClipApp.swift */; };
 		100000020000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000020000000000000001 /* Assets.xcassets */; };
 		100000030000000000000001 /* HopClipCore in Frameworks */ = {isa = PBXBuildFile; productRef = 700000010000000000000001 /* HopClipCore */; };
+		100000040000000000000001 /* KeyboardShortcuts in Frameworks */ = {isa = PBXBuildFile; productRef = 700000030000000000000001 /* KeyboardShortcuts */; };
+		100000050000000000000001 /* FloatingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000060000000000000001 /* FloatingPanel.swift */; };
+		100000060000000000000001 /* MediaCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000070000000000000001 /* MediaCache.swift */; };
+		100000070000000000000001 /* PanelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000080000000000000001 /* PanelController.swift */; };
+		100000080000000000000001 /* PanelViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000090000000000000001 /* PanelViewModel.swift */; };
+		100000090000000000000001 /* ShortcutNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000100000000000000001 /* ShortcutNames.swift */; };
+		100000100000000000000001 /* ClipListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000110000000000000001 /* ClipListView.swift */; };
+		100000110000000000000001 /* ClipRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000120000000000000001 /* ClipRowView.swift */; };
+		100000120000000000000001 /* HistoryPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000130000000000000001 /* HistoryPanelView.swift */; };
+		100000130000000000000001 /* PreviewPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000140000000000000001 /* PreviewPaneView.swift */; };
+		100000140000000000000001 /* SearchBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000150000000000000001 /* SearchBarView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -18,6 +29,16 @@
 		200000030000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		200000040000000000000001 /* HopClip.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HopClip.entitlements; sourceTree = "<group>"; };
 		200000050000000000000001 /* HopClip.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HopClip.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000060000000000000001 /* FloatingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPanel.swift; sourceTree = "<group>"; };
+		200000070000000000000001 /* MediaCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaCache.swift; sourceTree = "<group>"; };
+		200000080000000000000001 /* PanelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelController.swift; sourceTree = "<group>"; };
+		200000090000000000000001 /* PanelViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelViewModel.swift; sourceTree = "<group>"; };
+		200000100000000000000001 /* ShortcutNames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutNames.swift; sourceTree = "<group>"; };
+		200000110000000000000001 /* ClipListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipListView.swift; sourceTree = "<group>"; };
+		200000120000000000000001 /* ClipRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipRowView.swift; sourceTree = "<group>"; };
+		200000130000000000000001 /* HistoryPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryPanelView.swift; sourceTree = "<group>"; };
+		200000140000000000000001 /* PreviewPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewPaneView.swift; sourceTree = "<group>"; };
+		200000150000000000000001 /* SearchBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchBarView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -26,6 +47,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				100000030000000000000001 /* HopClipCore in Frameworks */,
+				100000040000000000000001 /* KeyboardShortcuts in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -44,9 +66,35 @@
 			isa = PBXGroup;
 			children = (
 				400000030000000000000001 /* App */,
+				400000060000000000000001 /* Panel */,
+				400000070000000000000001 /* Views */,
 				400000040000000000000001 /* Resources */,
 			);
 			path = HopClip;
+			sourceTree = "<group>";
+		};
+		400000060000000000000001 /* Panel */ = {
+			isa = PBXGroup;
+			children = (
+				200000060000000000000001 /* FloatingPanel.swift */,
+				200000070000000000000001 /* MediaCache.swift */,
+				200000080000000000000001 /* PanelController.swift */,
+				200000090000000000000001 /* PanelViewModel.swift */,
+				200000100000000000000001 /* ShortcutNames.swift */,
+			);
+			path = Panel;
+			sourceTree = "<group>";
+		};
+		400000070000000000000001 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				200000110000000000000001 /* ClipListView.swift */,
+				200000120000000000000001 /* ClipRowView.swift */,
+				200000130000000000000001 /* HistoryPanelView.swift */,
+				200000140000000000000001 /* PreviewPaneView.swift */,
+				200000150000000000000001 /* SearchBarView.swift */,
+			);
+			path = Views;
 			sourceTree = "<group>";
 		};
 		400000030000000000000001 /* App */ = {
@@ -93,6 +141,7 @@
 			name = HopClip;
 			packageProductDependencies = (
 				700000010000000000000001 /* HopClipCore */,
+				700000030000000000000001 /* KeyboardShortcuts */,
 			);
 			productName = HopClip;
 			productReference = 200000050000000000000001 /* HopClip.app */;
@@ -125,6 +174,7 @@
 			mainGroup = 400000010000000000000001;
 			packageReferences = (
 				700000020000000000000001 /* XCLocalSwiftPackageReference "HopClipCore" */,
+				700000040000000000000001 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */,
 			);
 			productRefGroup = 400000050000000000000001 /* Products */;
 			projectDirPath = "";
@@ -152,6 +202,16 @@
 			buildActionMask = 2147483647;
 			files = (
 				100000010000000000000001 /* HopClipApp.swift in Sources */,
+				100000050000000000000001 /* FloatingPanel.swift in Sources */,
+				100000060000000000000001 /* MediaCache.swift in Sources */,
+				100000070000000000000001 /* PanelController.swift in Sources */,
+				100000080000000000000001 /* PanelViewModel.swift in Sources */,
+				100000090000000000000001 /* ShortcutNames.swift in Sources */,
+				100000100000000000000001 /* ClipListView.swift in Sources */,
+				100000110000000000000001 /* ClipRowView.swift in Sources */,
+				100000120000000000000001 /* HistoryPanelView.swift in Sources */,
+				100000130000000000000001 /* PreviewPaneView.swift in Sources */,
+				100000140000000000000001 /* SearchBarView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -274,11 +334,27 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		700000040000000000000001 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sindresorhus/KeyboardShortcuts.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		700000010000000000000001 /* HopClipCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 700000020000000000000001 /* XCLocalSwiftPackageReference "HopClipCore" */;
 			productName = HopClipCore;
+		};
+		700000030000000000000001 /* KeyboardShortcuts */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 700000040000000000000001 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */;
+			productName = KeyboardShortcuts;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

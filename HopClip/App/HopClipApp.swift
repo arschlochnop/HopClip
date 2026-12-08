@@ -1,5 +1,5 @@
 // HopClipApp.swift
-// HopClip 菜单栏应用入口（阶段 2：接入剪贴板监听与菜单栏暂停/恢复开关）
+// HopClip 菜单栏应用入口（阶段 3：接入全局快捷键与无焦点历史面板）
 
 import AppKit
 import SwiftUI
@@ -15,18 +15,21 @@ struct HopClipApp: App {
                 Text("存储初始化失败：\(errorMessage)")
                     .foregroundStyle(.secondary)
             } else {
-                Text(appState.isPaused ? "HopClip（已暂停记录）" : "HopClip（正在监听剪贴板）")
-                    .font(.headline)
-
-                if let lastError = appState.lastMonitorError {
-                    Text("最近错误：\(lastError)")
-                        .foregroundStyle(.secondary)
+                Button("打开剪贴板历史") {
+                    DispatchQueue.main.async {
+                        appState.showPanel()
+                    }
                 }
 
                 Divider()
 
                 Button(appState.isPaused ? "恢复记录" : "暂停记录") {
                     appState.togglePause()
+                }
+
+                if let lastError = appState.lastMonitorError {
+                    Text("最近错误：\(lastError)")
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -49,7 +52,7 @@ struct HopClipApp: App {
     }
 }
 
-/// 负责应用启动时组装 Storage 与 ClipboardMonitor，并管理菜单栏暂停状态
+/// 负责应用启动时组装 Storage、ClipboardMonitor 与 PanelController
 @MainActor
 final class AppRuntimeState: ObservableObject {
     @Published private(set) var initializationError: String?
@@ -60,6 +63,7 @@ final class AppRuntimeState: ObservableObject {
     private(set) var clipStorage: SQLiteClipStorage?
     private(set) var ignoredAppsStore: IgnoredAppsStore?
     private(set) var clipboardMonitor: ClipboardMonitor?
+    private(set) var panelController: PanelController?
 
     init() {
         do {
@@ -84,15 +88,29 @@ final class AppRuntimeState: ObservableObject {
                 }
             )
 
+            let writer = ClipboardWriter(storage: storage, monitor: monitor)
+            let thumbnailCache = ThumbnailImageCache(blobStore: blobStore)
+            let viewModel = PanelViewModel(
+                storage: storage,
+                clipboardWriter: writer,
+                thumbnailCache: thumbnailCache
+            )
+            let controller = PanelController(viewModel: viewModel)
+
             self.databaseManager = dbManager
             self.clipStorage = storage
             self.ignoredAppsStore = ignoredApps
             self.clipboardMonitor = monitor
+            self.panelController = controller
 
             monitor.start()
         } catch {
             self.initializationError = error.localizedDescription
         }
+    }
+
+    func showPanel() {
+        panelController?.show()
     }
 
     func togglePause() {
@@ -103,6 +121,7 @@ final class AppRuntimeState: ObservableObject {
     }
 
     func stop() {
+        panelController?.hide()
         clipboardMonitor?.stop()
     }
 }
@@ -125,7 +144,6 @@ private enum MenuBarIconFactory {
                 baseSymbol.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 0.65)
             }
 
-            // 绘制从左上到右下的斜线（先用 clear 描边留白，再画实线，与原生 SF Symbol 斜线风格一致）
             let start = NSPoint(x: 3.0, y: 15.0)
             let end = NSPoint(x: 15.0, y: 3.0)
 

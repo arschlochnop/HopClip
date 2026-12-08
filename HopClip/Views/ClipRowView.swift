@@ -1,0 +1,106 @@
+// ClipRowView.swift
+// 左侧列表单行视图（SPEC 4.4）：行高 40pt，应用图标 20pt + 首行摘要 13pt + 置顶图钉 + 前 9 条 ⌘1~⌘9，不显示相对时间
+
+import AppKit
+import HopClipCore
+import SwiftUI
+
+/// 历史列表单行条目视图
+struct ClipRowView: View {
+    let item: ClipListItem
+    let rowIndex: Int
+    let isSelected: Bool
+    let thumbnailCache: ThumbnailImageCache
+
+    @State private var thumbnailImage: NSImage?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // 来源应用图标（20pt）
+            Image(nsImage: AppIconCache.shared.icon(forBundleID: item.sourceBundleID))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 20, height: 20)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+            // 按内容类型展示辅助图标或小缩略图
+            leadingContentAccessory
+
+            // 首行摘要（13pt，单行省略号）
+            Text(item.previewText.isEmpty ? fallbackLabel : item.previewText)
+                .font(.system(size: 13))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            // 行尾置顶图钉图标
+            if item.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
+            }
+
+            // 仅当前结果集前 9 条（索引 0..<9）显示快捷键提示 ⌘1~⌘9
+            if rowIndex < 9 {
+                Text("⌘\(rowIndex + 1)")
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isSelected ? Color.accentColor : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .task(id: item.thumbnailPath) {
+            guard item.type == .image, let path = item.thumbnailPath else {
+                thumbnailImage = nil
+                return
+            }
+            if let cached = thumbnailCache.cachedImage(for: path) {
+                thumbnailImage = cached
+            } else {
+                thumbnailImage = await thumbnailCache.loadImage(relativePath: path)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var leadingContentAccessory: some View {
+        switch item.type {
+        case .image:
+            if let thumbnailImage {
+                Image(nsImage: thumbnailImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 24, height: 24)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
+                    .frame(width: 20, height: 20)
+            }
+        case .file:
+            Image(systemName: "doc")
+                .font(.system(size: 13))
+                .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
+                .frame(width: 16, height: 16)
+        case .text, .richText:
+            EmptyView()
+        }
+    }
+
+    private var fallbackLabel: String {
+        switch item.type {
+        case .text, .richText: return "（空文本）"
+        case .image: return "图片"
+        case .file: return "文件"
+        }
+    }
+}

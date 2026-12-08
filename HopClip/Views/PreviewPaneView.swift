@@ -11,6 +11,7 @@ struct PreviewPaneView: View {
     let tags: [ClipTag]
     let inlineEditMode: InlineEditMode?
     @Binding var inlineEditDraft: String
+    let isOccludedByOverlay: Bool
 
     let onPasteOriginal: (Int64) -> Void
     let onPastePlainText: (Int64) -> Void
@@ -116,7 +117,10 @@ struct PreviewPaneView: View {
                 Spacer()
             }
 
-            EditablePreviewTextView(text: $inlineEditDraft)
+            EditablePreviewTextView(
+                text: $inlineEditDraft,
+                isOccludedByOverlay: isOccludedByOverlay
+            )
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(HopClipSurface.cardFill(for: colorScheme))
@@ -171,7 +175,8 @@ struct PreviewPaneView: View {
 
             FastPreviewTextView(
                 attributedText: attr,
-                contentToken: ObjectIdentifier(attr)
+                contentToken: ObjectIdentifier(attr),
+                isOccludedByOverlay: isOccludedByOverlay
             )
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -360,16 +365,99 @@ struct PreviewPaneView: View {
     }
 }
 
+// MARK: - 可被浮层遮挡的 AppKit 滚动/文本视图（防止底层 I-Beam 光标穿透到管理标签/别名弹窗）
+
+private final class OccludableScrollView: NSScrollView {
+    var isOccludedByOverlay: Bool = false {
+        didSet {
+            guard oldValue != isOccludedByOverlay else { return }
+            documentCursor = isOccludedByOverlay ? .arrow : .iBeam
+            if isOccludedByOverlay {
+                discardCursorRects()
+                NSCursor.arrow.set()
+            }
+            window?.invalidateCursorRects(for: self)
+            window?.invalidateCursorRects(for: contentView)
+            DispatchQueue.main.async { [weak self] in
+                self?.window?.resetCursorRects()
+                if self?.isOccludedByOverlay == true {
+                    NSCursor.arrow.set()
+                }
+            }
+        }
+    }
+
+    override func resetCursorRects() {
+        if isOccludedByOverlay {
+            discardCursorRects()
+            return
+        }
+        super.resetCursorRects()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isOccludedByOverlay {
+            NSCursor.arrow.set()
+            return
+        }
+        super.cursorUpdate(with: event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if isOccludedByOverlay {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+}
+
+private final class OccludableNSTextView: NSTextView {
+    var isOccludedByOverlay: Bool = false {
+        didSet {
+            guard oldValue != isOccludedByOverlay else { return }
+            if isOccludedByOverlay {
+                discardCursorRects()
+                NSCursor.arrow.set()
+            }
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func resetCursorRects() {
+        if isOccludedByOverlay {
+            discardCursorRects()
+            return
+        }
+        super.resetCursorRects()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isOccludedByOverlay {
+            NSCursor.arrow.set()
+            return
+        }
+        super.cursorUpdate(with: event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if isOccludedByOverlay {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+}
+
 // MARK: - 高性能原生只读文本预览（NSScrollView + NSTextView 非连续视口懒排版）
 
 private struct FastPreviewTextView: NSViewRepresentable {
     let attributedText: NSAttributedString
     let contentToken: ObjectIdentifier
+    let isOccludedByOverlay: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+    func makeNSView(context: Context) -> OccludableScrollView {
+        let scrollView = OccludableScrollView()
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
@@ -377,7 +465,7 @@ private struct FastPreviewTextView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
 
-        let textView = NSTextView()
+        let textView = OccludableNSTextView()
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = true
@@ -402,12 +490,16 @@ private struct FastPreviewTextView: NSViewRepresentable {
         textView.layoutManager?.allowsNonContiguousLayout = true
 
         scrollView.documentView = textView
+        scrollView.isOccludedByOverlay = isOccludedByOverlay
+        textView.isOccludedByOverlay = isOccludedByOverlay
         context.coordinator.textView = textView
         applyTextIfNeeded(to: scrollView, coordinator: context.coordinator)
         return scrollView
     }
 
-    func updateNSView(_ nsView: NSScrollView, context: Context) {
+    func updateNSView(_ nsView: OccludableScrollView, context: Context) {
+        nsView.isOccludedByOverlay = isOccludedByOverlay
+        context.coordinator.textView?.isOccludedByOverlay = isOccludedByOverlay
         applyTextIfNeeded(to: nsView, coordinator: context.coordinator)
     }
 
@@ -428,7 +520,7 @@ private struct FastPreviewTextView: NSViewRepresentable {
     }
 
     final class Coordinator {
-        weak var textView: NSTextView?
+        weak var textView: OccludableNSTextView?
         var lastToken: ObjectIdentifier?
     }
 }
@@ -437,11 +529,12 @@ private struct FastPreviewTextView: NSViewRepresentable {
 
 private struct EditablePreviewTextView: NSViewRepresentable {
     @Binding var text: String
+    let isOccludedByOverlay: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+    func makeNSView(context: Context) -> OccludableScrollView {
+        let scrollView = OccludableScrollView()
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
@@ -449,7 +542,7 @@ private struct EditablePreviewTextView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
 
-        let textView = NSTextView()
+        let textView = OccludableNSTextView()
         textView.isEditable = true
         textView.isSelectable = true
         textView.isRichText = false
@@ -472,14 +565,20 @@ private struct EditablePreviewTextView: NSViewRepresentable {
         textView.delegate = context.coordinator
 
         scrollView.documentView = textView
+        scrollView.isOccludedByOverlay = isOccludedByOverlay
+        textView.isOccludedByOverlay = isOccludedByOverlay
         DispatchQueue.main.async {
-            textView.window?.makeFirstResponder(textView)
+            if !isOccludedByOverlay {
+                textView.window?.makeFirstResponder(textView)
+            }
         }
         return scrollView
     }
 
-    func updateNSView(_ nsView: NSScrollView, context: Context) {
-        guard let textView = nsView.documentView as? NSTextView else { return }
+    func updateNSView(_ nsView: OccludableScrollView, context: Context) {
+        nsView.isOccludedByOverlay = isOccludedByOverlay
+        guard let textView = nsView.documentView as? OccludableNSTextView else { return }
+        textView.isOccludedByOverlay = isOccludedByOverlay
         if textView.string != text {
             textView.string = text
         }

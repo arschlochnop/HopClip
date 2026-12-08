@@ -22,6 +22,7 @@ struct SearchBarView: View {
                 PanelSearchTextField(
                     text: $viewModel.searchText,
                     placeholder: "搜索文本、截图 OCR 文字…",
+                    isOccludedByOverlay: viewModel.activeOverlay != nil,
                     onReady: onTextFieldReady
                 )
                 .frame(maxWidth: .infinity)
@@ -109,18 +110,59 @@ struct SearchBarView: View {
     }
 }
 
+/// 可被浮层遮挡的搜索输入框（浮层弹出时释放字段编辑器并停止 I-Beam 光标穿透）
+private final class OccludableSearchTextField: NSTextField {
+    var isOccludedByOverlay: Bool = false {
+        didSet {
+            guard oldValue != isOccludedByOverlay else { return }
+            if isOccludedByOverlay {
+                if let editor = currentEditor(), window?.firstResponder === editor {
+                    window?.makeFirstResponder(nil)
+                }
+                discardCursorRects()
+                NSCursor.arrow.set()
+            }
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func resetCursorRects() {
+        if isOccludedByOverlay {
+            discardCursorRects()
+            return
+        }
+        super.resetCursorRects()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isOccludedByOverlay {
+            NSCursor.arrow.set()
+            return
+        }
+        super.cursorUpdate(with: event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if isOccludedByOverlay {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+}
+
 /// 封装原生 NSTextField：确保在 non-activating NSPanel 内正常输入中文 IME，且可由 PanelController 精准聚焦
 private struct PanelSearchTextField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    let isOccludedByOverlay: Bool
     let onReady: (NSTextField) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(text: $text)
     }
 
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+    func makeNSView(context: Context) -> OccludableSearchTextField {
+        let field = OccludableSearchTextField()
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
@@ -134,6 +176,7 @@ private struct PanelSearchTextField: NSViewRepresentable {
         field.cell?.wraps = false
         field.delegate = context.coordinator
         field.stringValue = text
+        field.isOccludedByOverlay = isOccludedByOverlay
 
         DispatchQueue.main.async {
             onReady(field)
@@ -141,7 +184,8 @@ private struct PanelSearchTextField: NSViewRepresentable {
         return field
     }
 
-    func updateNSView(_ nsView: NSTextField, context: Context) {
+    func updateNSView(_ nsView: OccludableSearchTextField, context: Context) {
+        nsView.isOccludedByOverlay = isOccludedByOverlay
         if nsView.stringValue != text {
             nsView.stringValue = text
         }

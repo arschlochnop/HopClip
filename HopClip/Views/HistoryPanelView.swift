@@ -367,6 +367,7 @@ struct HistoryPanelView: View {
                     tags: viewModel.selectedID.map { viewModel.tags(for: $0) } ?? [],
                     inlineEditMode: viewModel.inlineEditMode,
                     inlineEditDraft: $viewModel.inlineEditDraft,
+                    isOccludedByOverlay: viewModel.activeOverlay != nil,
                     onPasteOriginal: { id in viewModel.pasteItem(id: id, asPlainText: false) },
                     onPastePlainText: { id in viewModel.pasteItem(id: id, asPlainText: true) },
                     onCopyOnly: { id in viewModel.copyItemOnly(id: id) },
@@ -390,10 +391,13 @@ struct HistoryPanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: FloatingPanel.panelSize.width, height: FloatingPanel.panelSize.height)
+        .allowsHitTesting(viewModel.activeOverlay == nil)
         .background(HopClipSurface.panelTint(for: colorScheme))
         .overlay {
             if let overlay = viewModel.activeOverlay {
                 ZStack {
+                    OverlayArrowCursorView()
+
                     Color.black.opacity(colorScheme == .dark ? 0.36 : 0.18)
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -638,6 +642,62 @@ private struct FilterBarView: View {
     }
 }
 
+// MARK: - 浮层默认箭头光标重置层（防止底层 AppKit 文本视图残留 I-Beam 光标）
+
+private struct OverlayArrowCursorView: NSViewRepresentable {
+    func makeNSView(context: Context) -> ArrowCursorNSView {
+        ArrowCursorNSView()
+    }
+
+    func updateNSView(_ nsView: ArrowCursorNSView, context: Context) {
+        nsView.window?.invalidateCursorRects(for: nsView)
+    }
+
+    final class ArrowCursorNSView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                NSCursor.arrow.set()
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .arrow)
+        }
+
+        // 绝不拦截鼠标点击，让所有点击事件完整透传给 SwiftUI 遮罩与浮层按钮
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+    }
+}
+
+/// 浮层右上角关闭按钮（带舒适点击热区与悬停反馈）
+private struct OverlayCloseButton: View {
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(isHovered ? HopClipSurface.softFill(for: colorScheme, hovered: true) : Color.clear)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("关闭 (Esc)")
+    }
+}
+
 // MARK: - 面板内标签选择与新建浮层（v0.3.0）
 
 private struct TagPickerOverlay: View {
@@ -657,12 +717,7 @@ private struct TagPickerOverlay: View {
                 Label("管理条目标签", systemImage: "tag")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+                OverlayCloseButton(action: onClose)
             }
 
             if viewModel.availableTags.isEmpty {
@@ -796,12 +851,7 @@ private struct AliasEditorOverlay: View {
                 Label("设置别名与专属热键", systemImage: "tag.circle")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+                OverlayCloseButton(action: onClose)
             }
 
             VStack(alignment: .leading, spacing: 5) {

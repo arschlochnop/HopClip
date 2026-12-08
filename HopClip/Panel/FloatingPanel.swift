@@ -101,9 +101,10 @@ final class FloatingPanel: NSPanel {
             self.animator().alphaValue = 0.0
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.animationGeneration == expectedGeneration else { return }
-                self.orderOut(nil)
-                self.alphaValue = 1.0
+                if let self, self.animationGeneration == expectedGeneration {
+                    self.orderOut(nil)
+                    self.alphaValue = 1.0
+                }
                 completion?()
             }
         })

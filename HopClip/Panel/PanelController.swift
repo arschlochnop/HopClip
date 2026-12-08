@@ -10,6 +10,7 @@ import SwiftUI
 final class PanelController {
     let viewModel: PanelViewModel
     private let panel: FloatingPanel
+    private let fallbackToast = FallbackToastController()
     private weak var searchTextField: NSTextField?
 
     private var localKeyMonitor: Any?
@@ -72,6 +73,12 @@ final class PanelController {
         viewModel.onDismissRequested = { [weak self] in
             self?.hide()
         }
+        viewModel.onDismissAndAwaitHidden = { [weak self] in
+            await self?.hideAndWait()
+        }
+        viewModel.onPasteFallbackWithoutPermission = { [weak self] in
+            self?.fallbackToast.show(message: "已复制到剪贴板（无辅助功能权限，请按 ⌘V 粘贴）")
+        }
 
         registerGlobalShortcut()
     }
@@ -126,6 +133,17 @@ final class PanelController {
         removeEventMonitors()
         panel.hideAnimated { [weak self] in
             self?.viewModel.onPanelDidHide()
+        }
+    }
+
+    /// 隐藏面板并挂起直到 orderOut(nil) 完成（确保键盘焦点已完整归还给原前台应用再发 CGEvent ⌘V）
+    func hideAndWait() async {
+        removeEventMonitors()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            panel.hideAnimated { [weak self] in
+                self?.viewModel.onPanelDidHide()
+                continuation.resume()
+            }
         }
     }
 

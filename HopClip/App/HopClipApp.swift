@@ -1,5 +1,5 @@
 // HopClipApp.swift
-// HopClip 菜单栏应用入口（阶段 3：接入全局快捷键与无焦点历史面板）
+// HopClip 菜单栏应用入口（阶段 5：接入 PasteService、首次启动辅助功能权限检测与引导窗口）
 
 import AppKit
 import SwiftUI
@@ -27,6 +27,14 @@ struct HopClipApp: App {
                     appState.togglePause()
                 }
 
+                if !appState.isAccessibilityTrusted {
+                    Button("授予辅助功能权限…") {
+                        DispatchQueue.main.async {
+                            appState.showAccessibilityGuide()
+                        }
+                    }
+                }
+
                 if let lastError = appState.lastMonitorError {
                     Text("最近错误：\(lastError)")
                         .foregroundStyle(.secondary)
@@ -52,21 +60,30 @@ struct HopClipApp: App {
     }
 }
 
-/// 负责应用启动时组装 Storage、ClipboardMonitor 与 PanelController
+/// 负责应用启动时组装 Storage、SearchService、ClipboardMonitor、PasteService、PanelController 与权限引导
 @MainActor
 final class AppRuntimeState: ObservableObject {
+    private static let hasShownAccessibilityGuideKey = "com.hopclip.hasShownAccessibilityGuide"
+
     @Published private(set) var initializationError: String?
     @Published private(set) var lastMonitorError: String?
     @Published private(set) var isPaused: Bool = false
+    @Published private(set) var isAccessibilityTrusted: Bool = false
 
     private(set) var databaseManager: DatabaseManager?
     private(set) var clipStorage: SQLiteClipStorage?
     private(set) var searchService: SQLiteSearchService?
     private(set) var ignoredAppsStore: IgnoredAppsStore?
     private(set) var clipboardMonitor: ClipboardMonitor?
+    private(set) var pasteService: PasteService?
     private(set) var panelController: PanelController?
 
+    private let accessibilityChecker = AccessibilityChecker()
+    private var accessibilityGuideController: AccessibilityGuideWindowController?
+
     init() {
+        self.isAccessibilityTrusted = accessibilityChecker.isTrusted
+
         do {
             let paths = try StoragePaths.defaultPaths()
             let dbManager = try DatabaseManager(databaseURL: paths.databaseURL)
@@ -91,11 +108,16 @@ final class AppRuntimeState: ObservableObject {
             )
 
             let writer = ClipboardWriter(storage: storage, monitor: monitor)
+            let paste = PasteService(
+                clipboardWriter: writer,
+                accessibilityChecker: accessibilityChecker,
+                keySynthesizer: CGEventKeySynthesizer()
+            )
             let thumbnailCache = ThumbnailImageCache(blobStore: blobStore)
             let viewModel = PanelViewModel(
                 storage: storage,
                 searchService: search,
-                clipboardWriter: writer,
+                pasteService: paste,
                 thumbnailCache: thumbnailCache
             )
             let controller = PanelController(viewModel: viewModel)
@@ -105,16 +127,37 @@ final class AppRuntimeState: ObservableObject {
             self.searchService = search
             self.ignoredAppsStore = ignoredApps
             self.clipboardMonitor = monitor
+            self.pasteService = paste
             self.panelController = controller
 
             monitor.start()
+
+            // 首次启动检测辅助功能权限，未授权时弹出引导窗口（SPEC 3.5）
+            checkAccessibilityOnFirstLaunch()
         } catch {
             self.initializationError = error.localizedDescription
         }
     }
 
     func showPanel() {
+        refreshAccessibilityStatus()
         panelController?.show()
+    }
+
+    func showAccessibilityGuide() {
+        if accessibilityGuideController == nil {
+            accessibilityGuideController = AccessibilityGuideWindowController(
+                accessibilityChecker: accessibilityChecker,
+                onTrustChanged: { [weak self] trusted in
+                    self?.isAccessibilityTrusted = trusted
+                }
+            )
+        }
+        accessibilityGuideController?.show()
+    }
+
+    func refreshAccessibilityStatus() {
+        isAccessibilityTrusted = accessibilityChecker.isTrusted
     }
 
     func togglePause() {
@@ -125,8 +168,24 @@ final class AppRuntimeState: ObservableObject {
     }
 
     func stop() {
+        accessibilityGuideController?.close()
         panelController?.hide()
         clipboardMonitor?.stop()
+    }
+
+    private func checkAccessibilityOnFirstLaunch() {
+        let trusted = accessibilityChecker.isTrusted
+        isAccessibilityTrusted = trusted
+        guard !trusted else { return }
+
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: Self.hasShownAccessibilityGuideKey) {
+            defaults.set(true, forKey: Self.hasShownAccessibilityGuideKey)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, !self.accessibilityChecker.isTrusted else { return }
+                self.showAccessibilityGuide()
+            }
+        }
     }
 }
 

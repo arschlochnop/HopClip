@@ -36,9 +36,13 @@ final class PanelViewModel: ObservableObject {
 
     private let storage: any ClipStorageProtocol
     private let searchService: any SearchServiceProtocol
-    private let clipboardWriter: ClipboardWriter
+    private let pasteService: any PasteServiceProtocol
     let thumbnailCache: ThumbnailImageCache
     var onDismissRequested: (() -> Void)?
+    /// 粘贴前等待面板完全关闭并归还键盘焦点的异步回调
+    var onDismissAndAwaitHidden: (() async -> Void)?
+    /// 无辅助功能权限降级为“仅复制到剪贴板”时的提示回调
+    var onPasteFallbackWithoutPermission: (() -> Void)?
 
     // MARK: - 发布状态
 
@@ -76,12 +80,12 @@ final class PanelViewModel: ObservableObject {
     init(
         storage: any ClipStorageProtocol,
         searchService: any SearchServiceProtocol,
-        clipboardWriter: ClipboardWriter,
+        pasteService: any PasteServiceProtocol,
         thumbnailCache: ThumbnailImageCache
     ) {
         self.storage = storage
         self.searchService = searchService
-        self.clipboardWriter = clipboardWriter
+        self.pasteService = pasteService
         self.thumbnailCache = thumbnailCache
     }
 
@@ -345,37 +349,58 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    // MARK: - 键盘动作（复制/粘贴、置顶、删除）
+    // MARK: - 键盘动作（粘贴、纯文本粘贴、快速粘贴、仅复制、置顶、删除）
 
+    /// Enter / ⇧Enter：写回剪贴板 -> 关闭面板 -> CGEvent 模拟 ⌘V（无权限自动降级）
     func performPrimaryActionOnSelected(asPlainText: Bool) {
         guard let selectedID else { return }
-        performPrimaryAction(itemID: selectedID, asPlainText: asPlainText, recordUsage: true)
+        performPaste(itemID: selectedID, asPlainText: asPlainText)
     }
 
+    /// ⌘1~⌘9：快速粘贴当前结果集的前 9 条（与滚动位置无关）
     func performQuickAction(at index: Int, asPlainText: Bool = false) {
         guard index >= 0, index < min(9, items.count) else { return }
         let targetID = items[index].id
-        performPrimaryAction(itemID: targetID, asPlainText: asPlainText, recordUsage: true)
+        performPaste(itemID: targetID, asPlainText: asPlainText)
     }
 
+    /// ⌘C：仅复制到剪贴板，不模拟粘贴，写回后关闭面板
     func copySelectedOnly() {
         guard let selectedID else { return }
-        performPrimaryAction(itemID: selectedID, asPlainText: false, recordUsage: false)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let fullItem = try await self.storage.fetchItem(id: selectedID) else { return }
+                _ = try await self.pasteService.copyOnly(item: fullItem)
+                self.onDismissRequested?()
+            } catch {
+                // 写入失败时不强制关闭，便于用户重试
+            }
+        }
     }
 
-    private func performPrimaryAction(itemID: Int64, asPlainText: Bool, recordUsage: Bool) {
+    private func performPaste(itemID: Int64, asPlainText: Bool) {
         Task { [weak self] in
             guard let self else { return }
             do {
                 guard let fullItem = try await self.storage.fetchItem(id: itemID) else { return }
-                try await self.clipboardWriter.write(
+                let outcome = try await self.pasteService.paste(
                     item: fullItem,
                     asPlainText: asPlainText,
-                    recordUsage: recordUsage
+                    beforeSynthesizingKey: { [weak self] in
+                        if let awaitHidden = self?.onDismissAndAwaitHidden {
+                            await awaitHidden()
+                        } else {
+                            self?.onDismissRequested?()
+                        }
+                    }
                 )
-                self.onDismissRequested?()
+
+                if outcome == .copiedWithoutAccessibilityPermission {
+                    self.onPasteFallbackWithoutPermission?()
+                }
             } catch {
-                // 写入失败时不强制关闭，便于用户重试
+                // 写入或粘贴异常时不崩溃，保持可重试
             }
         }
     }

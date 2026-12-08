@@ -21,6 +21,8 @@
 		100000120000000000000001 /* HistoryPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000130000000000000001 /* HistoryPanelView.swift */; };
 		100000130000000000000001 /* PreviewPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000140000000000000001 /* PreviewPaneView.swift */; };
 		100000140000000000000001 /* SearchBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000150000000000000001 /* SearchBarView.swift */; };
+		100000150000000000000001 /* FallbackToastController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000160000000000000001 /* FallbackToastController.swift */; };
+		100000160000000000000001 /* AccessibilityGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000170000000000000001 /* AccessibilityGuideView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -39,6 +41,8 @@
 		200000130000000000000001 /* HistoryPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryPanelView.swift; sourceTree = "<group>"; };
 		200000140000000000000001 /* PreviewPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewPaneView.swift; sourceTree = "<group>"; };
 		200000150000000000000001 /* SearchBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchBarView.swift; sourceTree = "<group>"; };
+		200000160000000000000001 /* FallbackToastController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FallbackToastController.swift; sourceTree = "<group>"; };
+		200000170000000000000001 /* AccessibilityGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityGuideView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -76,6 +80,7 @@
 		400000060000000000000001 /* Panel */ = {
 			isa = PBXGroup;
 			children = (
+				200000160000000000000001 /* FallbackToastController.swift */,
 				200000060000000000000001 /* FloatingPanel.swift */,
 				200000070000000000000001 /* MediaCache.swift */,
 				200000080000000000000001 /* PanelController.swift */,
@@ -88,6 +93,7 @@
 		400000070000000000000001 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				200000170000000000000001 /* AccessibilityGuideView.swift */,
 				200000110000000000000001 /* ClipListView.swift */,
 				200000120000000000000001 /* ClipRowView.swift */,
 				200000130000000000000001 /* HistoryPanelView.swift */,
@@ -212,6 +218,8 @@
 				100000120000000000000001 /* HistoryPanelView.swift in Sources */,
 				100000130000000000000001 /* PreviewPaneView.swift in Sources */,
 				100000140000000000000001 /* SearchBarView.swift in Sources */,
+				100000150000000000000001 /* FallbackToastController.swift in Sources */,
+				100000160000000000000001 /* AccessibilityGuideView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

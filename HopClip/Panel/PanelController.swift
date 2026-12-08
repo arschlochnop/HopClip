@@ -86,6 +86,9 @@ final class PanelController {
             guard let self, self.panel.isVisible else { return }
             self.panel.position(using: mode)
         }
+        viewModel.onAppearanceModeChanged = { [weak self] mode in
+            self?.panel.applyAppearance(mode)
+        }
         viewModel.onPasteFallbackWithoutPermission = { [weak self] in
             self?.fallbackToast.show(message: "已复制到剪贴板（无辅助功能权限，请按 ⌘V 粘贴）")
         }
@@ -131,6 +134,7 @@ final class PanelController {
     /// 唤出面板：绝不激活 HopClip 应用，确保前台应用保持激活状态与焦点不丢失
     func show() {
         lastShownAt = Date().timeIntervalSince1970
+        panel.applyAppearance(PanelPositionStore.shared.appearanceMode)
         panel.allowsDragging = viewModel.isWindowPinned
         viewModel.onPanelWillShow()
         panel.showAnimated(mode: viewModel.positionMode)

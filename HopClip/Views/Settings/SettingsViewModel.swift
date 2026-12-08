@@ -22,12 +22,13 @@ final class SettingsViewModel: ObservableObject {
     private let onAccessibilityTrustChanged: (Bool) -> Void
     private let onOCREnabledChanged: (Bool) -> Void
     private let onPositionModeChanged: (PanelPositionMode) -> Void
+    private let onAppearanceModeChanged: (PanelAppearanceMode) -> Void
 
     let launchAtLoginController: LaunchAtLoginController
     let updater: GitHubUpdateChecker
     let extraDiagnostics: () -> [DiagnosticsField]
 
-    // MARK: - 通用（权限、弹窗定位、离线 OCR）
+    // MARK: - 通用（权限、弹窗定位、面板外观、离线 OCR）
 
     @Published private(set) var isAccessibilityTrusted: Bool = false
     @Published var panelPositionMode: PanelPositionMode = PanelPositionStore.shared.mode {
@@ -35,6 +36,13 @@ final class SettingsViewModel: ObservableObject {
             guard isInitialized, oldValue != panelPositionMode else { return }
             PanelPositionStore.shared.mode = panelPositionMode
             onPositionModeChanged(panelPositionMode)
+        }
+    }
+    @Published var panelAppearanceMode: PanelAppearanceMode = PanelPositionStore.shared.appearanceMode {
+        didSet {
+            guard isInitialized, oldValue != panelAppearanceMode else { return }
+            PanelPositionStore.shared.appearanceMode = panelAppearanceMode
+            onAppearanceModeChanged(panelAppearanceMode)
         }
     }
     @Published var isOfflineOCREnabled: Bool = true {
@@ -85,7 +93,8 @@ final class SettingsViewModel: ObservableObject {
         extraDiagnostics: @escaping () -> [DiagnosticsField],
         onAccessibilityTrustChanged: @escaping (Bool) -> Void,
         onOCREnabledChanged: @escaping (Bool) -> Void = { _ in },
-        onPositionModeChanged: @escaping (PanelPositionMode) -> Void = { _ in }
+        onPositionModeChanged: @escaping (PanelPositionMode) -> Void = { _ in },
+        onAppearanceModeChanged: @escaping (PanelAppearanceMode) -> Void = { _ in }
     ) {
         self.storage = storage
         self.ignoredAppsStore = ignoredAppsStore
@@ -99,8 +108,10 @@ final class SettingsViewModel: ObservableObject {
         self.onAccessibilityTrustChanged = onAccessibilityTrustChanged
         self.onOCREnabledChanged = onOCREnabledChanged
         self.onPositionModeChanged = onPositionModeChanged
+        self.onAppearanceModeChanged = onAppearanceModeChanged
 
         self.panelPositionMode = PanelPositionStore.shared.mode
+        self.panelAppearanceMode = PanelPositionStore.shared.appearanceMode
         self.isOfflineOCREnabled = ocrSettingsStore.isEnabled
 
         let currentPolicy = retentionPolicyStore.policy
@@ -125,6 +136,7 @@ final class SettingsViewModel: ObservableObject {
         launchAtLoginController.refresh()
         refreshAccessibilityStatus()
         panelPositionMode = PanelPositionStore.shared.mode
+        panelAppearanceMode = PanelPositionStore.shared.appearanceMode
         isOfflineOCREnabled = ocrSettingsStore.isEnabled
         ignoredBundleIDs = ignoredAppsStore.bundleIDs
         refreshStats()

@@ -76,12 +76,12 @@ struct ClipRowView: View, Equatable {
         .frame(height: 46)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.13) : Color.clear)
+                .fill(isSelected ? HopClipSurface.selectedRowFill(for: colorScheme) : Color.clear)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(
-                    isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.42 : 0.34) : Color.clear,
+                    isSelected ? HopClipSurface.selectedRowBorder(for: colorScheme) : Color.clear,
                     lineWidth: 1
                 )
         )

@@ -103,6 +103,12 @@ private struct GeneralSettingsTab: View {
                 Text(viewModel.panelPositionMode.menuDescription)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Picker("面板外观：", selection: $viewModel.panelAppearanceMode) {
+                    ForEach(PanelAppearanceMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
             }
 
             Section("图片搜索（离线 OCR）") {

@@ -1,5 +1,5 @@
 // SearchBarView.swift
-// 顶部工具栏（方案 A+）：左侧搜索输入框（兼容 non-activating panel 与中文 IME）+ 右侧定位模式下拉与固定窗口按钮
+// 顶部工具栏（方案 A+）：左侧搜索输入框（方案 B 轻底细描边槽）+ 右侧定位模式原生下拉按钮与固定窗口开关
 
 import AppKit
 import SwiftUI
@@ -16,12 +16,12 @@ struct SearchBarView: View {
             // 搜索输入槽（方案 A+ 轻底细描边）
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(.secondary)
 
                 PanelSearchTextField(
                     text: $viewModel.searchText,
-                    placeholder: "搜索文本、截图 OCR 文字…（也可点下方按钮筛选）",
+                    placeholder: "搜索文本、截图 OCR 文字…",
                     onReady: onTextFieldReady
                 )
                 .frame(maxWidth: .infinity)
@@ -57,34 +57,32 @@ struct SearchBarView: View {
                     .strokeBorder(HopClipSurface.softBorder(for: colorScheme), lineWidth: 1)
             )
 
-            // 弹窗定位模式菜单（屏幕居中 / 跟随鼠标 / 跟随输入光标）
-            Menu {
-                ForEach(PanelPositionMode.allCases) { mode in
-                    Button {
-                        viewModel.setPositionMode(mode)
-                    } label: {
-                        HStack {
-                            Image(systemName: mode.symbolName)
-                            Text(mode.displayName)
-                            if viewModel.positionMode == mode {
-                                Image(systemName: "checkmark")
-                            }
+            // 弹窗定位模式按钮（方案 B 轻底细描边 + 原生 NSMenu）
+            HopClipNativeMenuButton(
+                entries: {
+                    PanelPositionMode.allCases.map { mode in
+                        NativeMenuEntry(
+                            title: mode.displayName,
+                            symbolName: mode.symbolName,
+                            isChecked: viewModel.positionMode == mode
+                        ) {
+                            viewModel.setPositionMode(mode)
                         }
                     }
-                }
-            } label: {
-                HStack(spacing: 4) {
+                },
+                placement: .below,
+                horizontalPadding: 10,
+                verticalPadding: 6
+            ) {
+                HStack(spacing: 5) {
                     Image(systemName: viewModel.positionMode.symbolName)
                         .font(.system(size: 11))
                     Text(viewModel.positionMode.displayName)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .opacity(0.7)
                 }
-                .hopClipSoftChrome(horizontalPadding: 9, verticalPadding: 6)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("设置面板弹出位置（居中 / 跟随鼠标 / 跟随输入光标）")
 
@@ -100,9 +98,10 @@ struct SearchBarView: View {
             }
             .buttonStyle(HopClipSoftButtonStyle(
                 isActive: viewModel.isWindowPinned,
-                horizontalPadding: 9,
+                horizontalPadding: 10,
                 verticalPadding: 6
             ))
+            .fixedSize()
             .help(viewModel.isWindowPinned ? "已固定窗口：点击外部或粘贴不关闭（可拖动窗口）" : "固定窗口：保持浮置不自动关闭，方便连续粘贴")
         }
         .padding(.horizontal, 14)
@@ -126,7 +125,7 @@ private struct PanelSearchTextField: NSViewRepresentable {
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = NSFont.systemFont(ofSize: 14.5, weight: .regular)
+        field.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
         field.textColor = .labelColor
         field.placeholderString = placeholder
         field.lineBreakMode = .byTruncatingHead

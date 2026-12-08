@@ -258,6 +258,9 @@ final class AppRuntimeState: ObservableObject {
                 },
                 onPositionModeChanged: { [weak self] mode in
                     self?.panelController?.viewModel.positionMode = mode
+                },
+                onAppearanceModeChanged: { [weak self] mode in
+                    self?.panelController?.viewModel.onAppearanceModeChanged?(mode)
                 }
             )
             settingsWindowController = SettingsWindowController(viewModel: vm)

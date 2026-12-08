@@ -107,6 +107,7 @@ struct PreviewPaneView: View {
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .padding(12)
             }
+            .scrollIndicators(.hidden)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(HopClipSurface.cardFill(for: colorScheme))
@@ -383,7 +384,7 @@ private struct PreviewActionBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            // 主按钮组合：粘贴 + 下拉菜单（原样 / 纯文本 / 仅复制）
+            // 主按钮组合：粘贴 + 原生 NSMenu 下拉（纯白箭头，向上弹出）
             HStack(spacing: 0) {
                 Button {
                     onPasteOriginal()
@@ -391,50 +392,44 @@ private struct PreviewActionBar: View {
                     Text(detail.type == .image ? "粘贴图片" : "粘贴")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 13)
                         .padding(.vertical, 6)
+                        .fixedSize()
                 }
                 .buttonStyle(.plain)
 
                 Rectangle()
-                    .fill(Color.white.opacity(0.25))
+                    .fill(Color.white.opacity(0.24))
                     .frame(width: 1, height: 16)
 
-                Menu {
-                    Button {
-                        onPasteOriginal()
-                    } label: {
-                        Label("原样粘贴", systemImage: "doc.on.clipboard")
-                    }
-                    Button {
-                        onPastePlainText()
-                    } label: {
-                        Label("粘贴为纯文本", systemImage: "text.alignleft")
-                    }
-                    Button {
-                        onCopyOnly()
-                    } label: {
-                        Label("仅复制到剪贴板", systemImage: "doc.on.doc")
-                    }
-                } label: {
+                HopClipNativeMenuButton(
+                    entries: {
+                        [
+                            NativeMenuEntry(title: "原样粘贴", symbolName: "doc.on.clipboard", action: onPasteOriginal),
+                            NativeMenuEntry(title: "粘贴为纯文本", symbolName: "text.alignleft", action: onPastePlainText),
+                            NativeMenuEntry(title: "仅复制到剪贴板", symbolName: "doc.on.doc", action: onCopyOnly)
+                        ]
+                    },
+                    placement: .above,
+                    isSoftButton: false
+                ) {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
                 .fixedSize()
             }
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.accentColor)
+                    .fill(HopClipSurface.brandBlueGradient)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
             )
+            .fixedSize()
 
             Spacer(minLength: 4)
 

@@ -41,10 +41,36 @@ enum PanelPositionMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// 持久化面板定位偏好
+/// 面板视觉外观模式（默认深色液态毛玻璃，与方案 A+ 设计稿完全一致）
+enum PanelAppearanceMode: String, CaseIterable, Identifiable {
+    case darkGlass = "dark_glass"
+    case lightGlass = "light_glass"
+    case system = "system"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .darkGlass: return "深色毛玻璃"
+        case .lightGlass: return "浅色毛玻璃"
+        case .system: return "跟随系统"
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .darkGlass: return NSAppearance(named: .darkAqua)
+        case .lightGlass: return NSAppearance(named: .aqua)
+        case .system: return nil
+        }
+    }
+}
+
+/// 持久化面板定位与外观偏好
 final class PanelPositionStore {
     static let shared = PanelPositionStore()
     private static let key = "com.hopclip.panel.positionMode"
+    private static let appearanceKey = "com.hopclip.panel.appearanceMode"
 
     var mode: PanelPositionMode {
         get {
@@ -56,6 +82,19 @@ final class PanelPositionStore {
         }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: Self.key)
+        }
+    }
+
+    var appearanceMode: PanelAppearanceMode {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: Self.appearanceKey),
+                  let parsed = PanelAppearanceMode(rawValue: raw) else {
+                return .darkGlass
+            }
+            return parsed
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.appearanceKey)
         }
     }
 }
@@ -167,6 +206,12 @@ final class FloatingPanel: NSPanel {
 
         self.contentView = contentView
         self.setContentSize(Self.panelSize)
+        self.applyAppearance(PanelPositionStore.shared.appearanceMode)
+    }
+
+    /// 应用面板外观（默认 .darkAqua 深色液态毛玻璃，避免系统浅色模式下混成灰底）
+    func applyAppearance(_ mode: PanelAppearanceMode) {
+        self.appearance = mode.nsAppearance
     }
 
     // 允许内部搜索框接收键盘输入（含中文输入法），但不成为主窗口也不激活 App

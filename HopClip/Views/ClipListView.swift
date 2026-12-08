@@ -108,11 +108,12 @@ struct ClipListView: View {
                                         .controlSize(.small)
                                         .padding(.vertical, 8)
                                 }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
                         }
-                        .onChange(of: viewModel.keyboardScrollTrigger) { _, _ in
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: viewModel.keyboardScrollTrigger) { _, _ in
                             guard let targetID = viewModel.selectedID else { return }
                             withAnimation(.none) {
                                 proxy.scrollTo(targetID)

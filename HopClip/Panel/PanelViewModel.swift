@@ -89,6 +89,8 @@ final class PanelViewModel: ObservableObject {
     var onWindowPinChanged: ((Bool) -> Void)?
     /// 定位模式变更回调（面板打开时立即调整位置）
     var onPositionModeChanged: ((PanelPositionMode) -> Void)?
+    /// 外观模式变更回调（立即切换深色/浅色/跟随系统毛玻璃）
+    var onAppearanceModeChanged: ((PanelAppearanceMode) -> Void)?
     /// 将纯文本（如图片 OCR 识别文字）安全写入系统剪贴板（不触发自身重复监听）
     var onCopyPlainTextOnly: ((String) -> Void)?
 

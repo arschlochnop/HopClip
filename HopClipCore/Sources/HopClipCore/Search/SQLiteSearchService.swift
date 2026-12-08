@@ -1,10 +1,10 @@
 // SQLiteSearchService.swift
-// 全量搜索服务实现：apps 表子串解析 + 自适应 FTS5 trigram / 索引倒序早停 + 1~2 字 LIKE 回退 + Keyset 分页 + 封顶异步计数
+// 全量搜索服务实现：apps 表子串解析 + 自适应双 FTS 索引（trigram >=3字 + CJK bigram 2字中文）/ 索引倒序早停 + Keyset 分页 + 封顶异步计数
 
 import Foundation
 import GRDB
 
-/// 基于 SQLite + FTS5 trigram 的全量搜索服务
+/// 基于 SQLite + FTS5（trigram + CJK bigram）的全量搜索服务
 public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
     /// FTS5 选择性阈值：命中行数 <= 阈值走 FTS5 JOIN；超过阈值切换为按时间索引倒序扫描早停，避免几十万行全量排序
     public static let defaultFTSSelectiveThreshold: Int = 5_000
@@ -41,54 +41,73 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
                 return SearchPage(items: [], nextCursor: nil, hasMore: false, query: query)
             }
 
-            let rows: [ClipListItem]
-            let ftsKeywords = query.ftsKeywords
+            let trigramExpr = QueryParser.buildFTS5MatchExpression(for: query.ftsKeywords)
+            let cjkBigramExpr = QueryParser.buildFTS5MatchExpression(for: query.cjkBigramKeywords)
 
-            if let ftsExpression = QueryParser.buildFTS5MatchExpression(for: ftsKeywords) {
-                // 2. 仅在 FTS5 倒排索引内探测命中基数（不回表 clips）
-                let probeLimit = self.ftsSelectiveThreshold + 1
-                let probedCount = try Int.fetchOne(
+            let probeLimit = self.ftsSelectiveThreshold + 1
+            var trigramCount: Int?
+            var cjkCount: Int?
+
+            // 2. 在 FTS 倒排索引内零回表探测基数：任意索引命中为 0 直接短路返回空
+            if let trigramExpr {
+                let count = try Int.fetchOne(
                     db,
-                    sql: """
-                        SELECT COUNT(*) FROM (
-                            SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? LIMIT ?
-                        )
-                        """,
-                    arguments: [ftsExpression, probeLimit]
+                    sql: "SELECT COUNT(*) FROM (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? LIMIT ?)",
+                    arguments: [trigramExpr, probeLimit]
                 ) ?? 0
-
-                if probedCount == 0 {
+                if count == 0 {
                     return SearchPage(items: [], nextCursor: nil, hasMore: false, query: query)
                 }
+                trigramCount = count
+            }
 
-                if probedCount <= self.ftsSelectiveThreshold {
-                    // 2a. 选择性较高：走 FTS5 JOIN clips + 精确时间排序（至多排序 <= threshold 行）
-                    rows = try self.fetchViaFTSJoin(
-                        db: db,
-                        ftsExpression: ftsExpression,
-                        shortKeywords: query.shortKeywords,
-                        query: query,
-                        matchedBundleIDs: matchedBundleIDs,
-                        cursor: cursor,
-                        fetchLimit: fetchLimit
-                    )
-                } else {
-                    // 2b. 高频词（> threshold 行）：翻转驱动方向，沿时间索引倒序扫描 + LIKE 早停，避免几十万行全量排序
-                    rows = try self.fetchViaIndexOrderedScan(
-                        db: db,
-                        likeKeywords: query.keywords,
-                        query: query,
-                        matchedBundleIDs: matchedBundleIDs,
-                        cursor: cursor,
-                        fetchLimit: fetchLimit
-                    )
+            if let cjkBigramExpr {
+                let count = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM (SELECT rowid FROM clips_cjk_fts WHERE clips_cjk_fts MATCH ? LIMIT ?)",
+                    arguments: [cjkBigramExpr, probeLimit]
+                ) ?? 0
+                if count == 0 {
+                    return SearchPage(items: [], nextCursor: nil, hasMore: false, query: query)
                 }
+                cjkCount = count
+            }
+
+            // 3. 选择基数最小且 <= 阈值的 FTS 索引驱动 JOIN；若均为高频词或无 FTS 词，则走时间索引倒序扫描早停
+            let rows: [ClipListItem]
+            let trigramSelective = trigramCount.map { $0 <= self.ftsSelectiveThreshold } ?? false
+            let cjkSelective = cjkCount.map { $0 <= self.ftsSelectiveThreshold } ?? false
+
+            if cjkSelective && (!trigramSelective || (cjkCount! <= trigramCount!)), let cjkBigramExpr {
+                // 由 CJK 二元索引驱动（解决百万条中低频/唯一 2 字中文词扫描瓶颈）
+                let remainingLikeKeywords = query.ftsKeywords + query.nonIndexedShortKeywords
+                rows = try self.fetchViaFTSJoin(
+                    db: db,
+                    ftsTableName: "clips_cjk_fts",
+                    ftsExpression: cjkBigramExpr,
+                    extraLikeKeywords: remainingLikeKeywords,
+                    query: query,
+                    matchedBundleIDs: matchedBundleIDs,
+                    cursor: cursor,
+                    fetchLimit: fetchLimit
+                )
+            } else if trigramSelective, let trigramExpr {
+                // 由 trigram 索引驱动
+                rows = try self.fetchViaFTSJoin(
+                    db: db,
+                    ftsTableName: "clips_fts",
+                    ftsExpression: trigramExpr,
+                    extraLikeKeywords: query.shortKeywords,
+                    query: query,
+                    matchedBundleIDs: matchedBundleIDs,
+                    cursor: cursor,
+                    fetchLimit: fetchLimit
+                )
             } else {
-                // 3. 无搜索词 / 仅过滤语法 / 仅 1~2 字符短词：沿时间索引倒序扫描 + LIMIT 早停
-                //    （架构上保留阶段 7 按需引入 CJK 二元切分 FTS 列的演进空间）
+                // 高频词 / 1 字词 / 仅过滤条件 / 空查询：沿主时间或组合索引倒序扫描 + LIMIT 早停，零临时排序
                 rows = try self.fetchViaIndexOrderedScan(
                     db: db,
-                    likeKeywords: query.shortKeywords,
+                    likeKeywords: query.keywords,
                     query: query,
                     matchedBundleIDs: matchedBundleIDs,
                     cursor: cursor,
@@ -120,51 +139,46 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
                 return .exact(0)
             }
 
-            let ftsExpression = QueryParser.buildFTS5MatchExpression(for: query.ftsKeywords)
+            let trigramExpr = QueryParser.buildFTS5MatchExpression(for: query.ftsKeywords)
+            let cjkBigramExpr = QueryParser.buildFTS5MatchExpression(for: query.cjkBigramKeywords)
+            let hasStructuredFilters = matchedBundleIDs != nil || query.typeFilter != nil || query.pinnedOnly
+
             let rawCount: Int
 
-            if let ftsExpression,
-               query.shortKeywords.isEmpty,
-               matchedBundleIDs == nil,
-               query.typeFilter == nil,
-               !query.pinnedOnly {
-                // 纯 FTS5 关键词查询：仅扫描 FTS5 索引前 cap+1 条，无需回表 clips
+            if let trigramExpr, cjkBigramExpr == nil, query.nonIndexedShortKeywords.isEmpty, !hasStructuredFilters {
+                // 纯 >=3 字符查询：直接扫 clips_fts 倒排索引前 cap+1 条，不回表 clips
                 rawCount = try Int.fetchOne(
                     db,
-                    sql: """
-                        SELECT COUNT(*) FROM (
-                            SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? LIMIT ?
-                        )
-                        """,
-                    arguments: [ftsExpression, probeLimit]
+                    sql: "SELECT COUNT(*) FROM (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? LIMIT ?)",
+                    arguments: [trigramExpr, probeLimit]
                 ) ?? 0
-            } else if let ftsExpression {
-                var conditions: [String] = ["clips_fts MATCH ?"]
-                var args: [any DatabaseValueConvertible] = [ftsExpression]
-                self.appendStructuredFilters(
-                    to: &conditions,
-                    arguments: &args,
+            } else if let cjkBigramExpr, trigramExpr == nil, query.nonIndexedShortKeywords.isEmpty, !hasStructuredFilters {
+                // 纯 2 字中文查询：直接扫 clips_cjk_fts 倒排索引前 cap+1 条，不回表 clips
+                rawCount = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM (SELECT rowid FROM clips_cjk_fts WHERE clips_cjk_fts MATCH ? LIMIT ?)",
+                    arguments: [cjkBigramExpr, probeLimit]
+                ) ?? 0
+            } else if let cjkBigramExpr, trigramExpr == nil {
+                rawCount = try self.countViaFTSJoin(
+                    db: db,
+                    ftsTableName: "clips_cjk_fts",
+                    ftsExpression: cjkBigramExpr,
+                    extraLikeKeywords: query.nonIndexedShortKeywords,
                     query: query,
                     matchedBundleIDs: matchedBundleIDs,
-                    cursor: nil
+                    probeLimit: probeLimit
                 )
-                self.appendLikeConditions(
-                    to: &conditions,
-                    arguments: &args,
-                    keywords: query.shortKeywords
+            } else if let trigramExpr {
+                rawCount = try self.countViaFTSJoin(
+                    db: db,
+                    ftsTableName: "clips_fts",
+                    ftsExpression: trigramExpr,
+                    extraLikeKeywords: query.shortKeywords,
+                    query: query,
+                    matchedBundleIDs: matchedBundleIDs,
+                    probeLimit: probeLimit
                 )
-                args.append(probeLimit)
-
-                let sql = """
-                    SELECT COUNT(*) FROM (
-                        SELECT 1
-                        FROM clips_fts f
-                        JOIN clips c ON c.id = f.rowid
-                        WHERE \(conditions.joined(separator: " AND "))
-                        LIMIT ?
-                    )
-                    """
-                rawCount = try Int.fetchOne(db, sql: sql, arguments: StatementArguments(args)) ?? 0
             } else {
                 var conditions: [String] = []
                 var args: [any DatabaseValueConvertible] = []
@@ -178,7 +192,7 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
                 self.appendLikeConditions(
                     to: &conditions,
                     arguments: &args,
-                    keywords: query.shortKeywords
+                    keywords: query.keywords
                 )
                 args.append(probeLimit)
 
@@ -223,17 +237,18 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
         return try String.fetchAll(db, sql: sql, arguments: StatementArguments(args))
     }
 
-    /// 路径 A：FTS5 驱动 JOIN clips（用于命中数 <= 阈值的查询）
+    /// 路径 A：指定 FTS5 虚拟表驱动 JOIN clips（用于命中数 <= 阈值的查询）
     private func fetchViaFTSJoin(
         db: Database,
+        ftsTableName: String,
         ftsExpression: String,
-        shortKeywords: [String],
+        extraLikeKeywords: [String],
         query: SearchQuery,
         matchedBundleIDs: [String]?,
         cursor: KeysetCursor?,
         fetchLimit: Int
     ) throws -> [ClipListItem] {
-        var conditions: [String] = ["clips_fts MATCH ?"]
+        var conditions: [String] = ["\(ftsTableName) MATCH ?"]
         var args: [any DatabaseValueConvertible] = [ftsExpression]
 
         appendStructuredFilters(
@@ -246,20 +261,57 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
         appendLikeConditions(
             to: &conditions,
             arguments: &args,
-            keywords: shortKeywords
+            keywords: extraLikeKeywords
         )
         args.append(fetchLimit)
 
         let sql = """
             SELECT c.id, c.type, c.preview_text, c.source_bundle_id, c.source_app_name,
                    c.last_used_at, c.is_pinned, c.thumbnail_path, c.image_width, c.image_height
-            FROM clips_fts f
+            FROM \(ftsTableName) f
             JOIN clips c ON c.id = f.rowid
             WHERE \(conditions.joined(separator: " AND "))
             ORDER BY c.is_pinned DESC, c.last_used_at DESC, c.id DESC
             LIMIT ?
             """
         return try ClipListItem.fetchAll(db, sql: sql, arguments: StatementArguments(args))
+    }
+
+    private func countViaFTSJoin(
+        db: Database,
+        ftsTableName: String,
+        ftsExpression: String,
+        extraLikeKeywords: [String],
+        query: SearchQuery,
+        matchedBundleIDs: [String]?,
+        probeLimit: Int
+    ) throws -> Int {
+        var conditions: [String] = ["\(ftsTableName) MATCH ?"]
+        var args: [any DatabaseValueConvertible] = [ftsExpression]
+        appendStructuredFilters(
+            to: &conditions,
+            arguments: &args,
+            query: query,
+            matchedBundleIDs: matchedBundleIDs,
+            cursor: nil
+        )
+        appendLikeConditions(
+            to: &conditions,
+            arguments: &args,
+            keywords: extraLikeKeywords
+        )
+        args.append(probeLimit)
+
+        let sql = """
+            SELECT COUNT(*) FROM (
+                SELECT 1
+                FROM \(ftsTableName) f
+                JOIN clips c ON c.id = f.rowid
+                WHERE \(conditions.joined(separator: " AND "))
+                LIMIT ?
+            )
+            """
+        return try Int.fetchOne(db, sql: sql, arguments: StatementArguments(args)) ?? 0
     }
 
     /// 路径 B：按主时间索引（或 type/source_bundle 组合索引）倒序扫描 + LIKE 早停（无临时排序）

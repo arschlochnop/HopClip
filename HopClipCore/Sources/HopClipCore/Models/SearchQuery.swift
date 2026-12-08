@@ -62,9 +62,19 @@ public struct SearchQuery: Equatable, Hashable, Sendable {
         keywords.filter { $0.count >= 3 }
     }
 
-    /// 长度 1~2 字符的短关键词（回退 LIKE 倒序早停扫描）
+    /// 2 字符纯中文（CJK）关键词（可走 v2 clips_cjk_fts 二元切分倒排索引）
+    public var cjkBigramKeywords: [String] {
+        keywords.filter { CJKTokenizer.isTwoCharCJK($0) }
+    }
+
+    /// 长度 1~2 字符的短关键词（含 2 字中文与 1 字词/短英文）
     public var shortKeywords: [String] {
         keywords.filter { $0.count < 3 }
+    }
+
+    /// 无法走任何 FTS 索引的短关键词（1 字符词或 2 字符非纯 CJK 词），回退 LIKE 倒序早停
+    public var nonIndexedShortKeywords: [String] {
+        keywords.filter { $0.count < 3 && !CJKTokenizer.isTwoCharCJK($0) }
     }
 }
 

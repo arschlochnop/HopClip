@@ -16,6 +16,7 @@ public enum DatabaseMigrations {
         #endif
 
         registerV1(in: &migrator)
+        registerV2(in: &migrator)
         return migrator
     }
 
@@ -118,6 +119,47 @@ public enum DatabaseMigrations {
                     VALUES (NEW.id, NEW.text_content);
                 END;
                 """)
+        }
+    }
+
+    /// v2：新增 CJK 二元切分无内容 FTS5 索引（content='', contentless_delete=1, detail=none），
+    /// 解决百万条记录下低频/不存在的 2 字中文词全表 LIKE 扫描超时问题，同时大幅节省索引体积
+    private static func registerV2(in migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v2_cjk_bigram_fts") { db in
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE clips_cjk_fts USING fts5(
+                    cjk_tokens,
+                    content='',
+                    contentless_delete=1,
+                    detail=none,
+                    tokenize='unicode61'
+                );
+                """)
+
+            // 删除 clips 记录时自动同步清理 clips_cjk_fts（依赖 SQLite 3.43+ contentless_delete=1）
+            try db.execute(sql: """
+                CREATE TRIGGER clips_cjk_ad AFTER DELETE ON clips
+                BEGIN
+                    DELETE FROM clips_cjk_fts WHERE rowid = OLD.id;
+                END;
+                """)
+
+            // 兼容旧库升级：为已有 clips 分批回填 CJK 二元索引
+            let insertStmt = try db.makeStatement(
+                sql: "INSERT INTO clips_cjk_fts(rowid, cjk_tokens) VALUES (?, ?)"
+            )
+            let rows = try Row.fetchCursor(
+                db,
+                sql: "SELECT id, text_content FROM clips WHERE text_content IS NOT NULL"
+            )
+            while let row = try rows.next() {
+                guard let id: Int64 = row["id"],
+                      let text: String = row["text_content"] else { continue }
+                let tokens = CJKTokenizer.bigramDocument(from: text)
+                if !tokens.isEmpty {
+                    try insertStmt.execute(arguments: [id, tokens])
+                }
+            }
         }
     }
 }

@@ -53,7 +53,18 @@ cd HopClipCore
 xcodebuild -scheme HopClipCore -destination 'platform=macOS' test
 ```
 
-### 2. 命令行构建并启动应用
+### 2. 运行 100 万条数据性能基准测试
+
+内置 `HopClipBenchmark` 可执行目标，会在独立临时目录灌入 100 万条中英文混合模拟数据（不影响个人真实历史库）并测量搜索、面板首屏拉取、内存与数据库体积：
+
+```bash
+cd HopClipCore
+swift run -c release HopClipBenchmark --count 1000000
+# 如需复用已生成的 100 万条压测库仅重跑查询：
+swift run -c release HopClipBenchmark --count 1000000 --reuse
+```
+
+### 3. 命令行构建并启动应用
 
 ```bash
 # 构建 Debug 版（产物在 .build/xcode/Build/Products/Debug/HopClip.app）

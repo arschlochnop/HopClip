@@ -110,6 +110,14 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
             )
             let insertedID = db.lastInsertedRowID
 
+            // 3b. 同步写入 v2 CJK 二元切分索引（供 2 字中文毫秒级检索）
+            if !artifact.cjkBigramTokens.isEmpty {
+                try db.execute(
+                    sql: "INSERT INTO clips_cjk_fts(rowid, cjk_tokens) VALUES (?, ?)",
+                    arguments: [insertedID, artifact.cjkBigramTokens]
+                )
+            }
+
             // 4. 记录去重来源应用到 apps 表（加速 app: 子串过滤）
             try self.upsertAppSourceIfNeeded(
                 db: db,
@@ -596,6 +604,7 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
     private struct PreparedArtifact {
         let type: ClipType
         let textContent: String?
+        let cjkBigramTokens: String
         let previewText: String
         let byteSize: Int
         let charCount: Int?
@@ -606,7 +615,7 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
         let imageHeight: Int?
     }
 
-    /// 预先完成磁盘大对象落盘、缩略图生成、超 1MB 截断与摘要构造（避免在 SQLite 写锁内做耗时的磁盘/图像编码）
+    /// 预先完成磁盘大对象落盘、缩略图生成、超 1MB 截断、CJK 二元切分与摘要构造（避免在 SQLite 写锁内做耗时操作）
     private func prepareWriteArtifact(for draft: ClipDraft, hash: String) throws -> PreparedArtifact {
         switch draft.payload {
         case .text(let fullText):
@@ -614,6 +623,7 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
             let charCount = fullText.count
             let preview = ContentProcessing.makePreviewText(from: fullText)
             let truncated = ContentProcessing.truncateUTF8(fullText, maxBytes: maxInlineTextBytes)
+            let cjkBigrams = CJKTokenizer.bigramDocument(from: truncated.text)
 
             var blobPath: String?
             if truncated.wasTruncated {
@@ -627,6 +637,7 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
             return PreparedArtifact(
                 type: .text,
                 textContent: truncated.text,
+                cjkBigramTokens: cjkBigrams,
                 previewText: preview,
                 byteSize: fullBytes,
                 charCount: charCount,
@@ -641,6 +652,7 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
             let charCount = plainText.count
             let preview = ContentProcessing.makePreviewText(from: plainText)
             let truncated = ContentProcessing.truncateUTF8(plainText, maxBytes: maxInlineTextBytes)
+            let cjkBigrams = CJKTokenizer.bigramDocument(from: truncated.text)
 
             // 富文本原始 RTF/HTML 存入 blob
             let richBlobPath = try blobStore.saveBlob(
@@ -661,6 +673,7 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
             return PreparedArtifact(
                 type: .richText,
                 textContent: truncated.text,
+                cjkBigramTokens: cjkBigrams,
                 previewText: preview,
                 byteSize: rawData.count,
                 charCount: charCount,
@@ -679,6 +692,7 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
             return PreparedArtifact(
                 type: .image,
                 textContent: nil,
+                cjkBigramTokens: "",
                 previewText: preview,
                 byteSize: pngData.count,
                 charCount: nil,
@@ -692,9 +706,11 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
         case .files(let paths):
             let textContent = ContentProcessing.normalizedFilePathsText(paths)
             let preview = ContentProcessing.makeFilesPreviewText(paths: paths)
+            let cjkBigrams = CJKTokenizer.bigramDocument(from: textContent)
             return PreparedArtifact(
                 type: .file,
                 textContent: textContent,
+                cjkBigramTokens: cjkBigrams,
                 previewText: preview,
                 byteSize: textContent.utf8.count,
                 charCount: textContent.count,

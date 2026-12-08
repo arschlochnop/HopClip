@@ -47,6 +47,7 @@
   - `clips`：`id`、`type`（`text`/`rich_text`/`image`/`file`）、`text_content`、`preview_text`（首行摘要，供列表轻量读取）、`content_hash`（唯一索引）、`source_bundle_id`、`source_app_name`、`created_at`、`last_used_at`、`use_count`、`is_pinned`、`byte_size`、`char_count`、`blob_path`、`rich_format`（`rtf`/`html`）、`thumbnail_path`、`image_width`、`image_height`
   - `apps`：去重后的来源应用表（`bundle_id` 主键、`app_name`），用于 `app:` 子串过滤先匹配出 `bundle_id` 列表，再用 `source_bundle_id IN (...)` 走组合索引 `(source_bundle_id, is_pinned DESC, last_used_at DESC, id DESC)`
   - `clips_fts`：FTS5 外部内容虚拟表（`content='clips', content_rowid='id'`），使用 `trigram case_sensitive 0` tokenizer（保证中文及任意 ≥3 字符子串可搜索），通过触发器与 `clips` 表同步（`AFTER UPDATE OF text_content` 仅在文本变化时重建该行 FTS 索引）
+  - `clips_cjk_fts`（Migration v2）：无内容 CJK 二元切分 FTS5 虚拟表（`content='', contentless_delete=1, detail=none, tokenize='unicode61'`），在应用层提取相邻汉字去重二元组写入，通过 `AFTER DELETE` 触发器自动同步删除，将百万条下低频/不存在的 2 字中文查询从全表扫描优化至 <1ms
 - 大对象处理：
   - 1MB 以内的文本全文入库并进入 FTS5
   - 超过 1MB 的大文本：前 1MB（按 UTF-8 字节截断且不切坏多字节字符）入库并进入 FTS5（保证可搜索），完整原文存入 `blobs/`，粘贴时读取完整原文，预览区提示已截断
@@ -73,8 +74,7 @@
 ### 3.4 搜索
 - 搜索范围是全部历史，没有任何时间或数量截断
 - 首屏 50 条结果优先返回，结果总数异步统计；命中超过 10,000 条时显示 `"10,000+"`
-- 查询 ≥3 个字符走 FTS5 trigram；1~2 个字符回退到按 `last_used_at DESC` 倒序扫描的 LIKE 查询并 `LIMIT` 早停
-  - 性能风险预留：阶段 7 需单独压测“百万条中只出现一次的两字中文词”最坏情况；若超过 50ms，备选方案为应用层对 CJK 文本做二元切分并另建 FTS 索引列（架构上不堵死该演进路径）
+- 查询 ≥3 个字符走 FTS5 trigram；2 字纯中文走 `clips_cjk_fts` 二元切分倒排索引（命中高于阈值时自动切为时间索引倒序早停）；1 字词与 2 字符非中文词回退到按 `last_used_at DESC` 倒序扫描的 LIKE 查询并 `LIMIT` 早停
 - 多关键词用空格分隔，AND 关系
 - 过滤语法：
   - `app:chrome`：对来源应用名与 bundle id 做大小写不敏感子串匹配（先查 `apps` 表解析出 `bundle_id` 集合，再做 `IN` 过滤）

@@ -263,4 +263,37 @@ final class SQLiteSearchServiceTests: XCTestCase {
         let emptyCapped = try await searchService.count(query: SearchQuery(rawText: ""), cap: 20)
         XCTAssertEqual(emptyCapped, .capped(20))
     }
+
+    // MARK: - 5. v2 CJK 二元切分索引（2 字中文词查询与删除同步）
+
+    func testCJKBigramIndexSyncsOnInsertAndDelete() async throws {
+        XCTAssertTrue(CJKTokenizer.isTwoCharCJK("貔貅"))
+        XCTAssertFalse(CJKTokenizer.isTwoCharCJK("貔"))
+        XCTAssertFalse(CJKTokenizer.isTwoCharCJK("貔貅雕"))
+        XCTAssertFalse(CJKTokenizer.isTwoCharCJK("ab"))
+        XCTAssertEqual(CJKTokenizer.bigramDocument(from: "分布式系统"), "分布 布式 式系 系统")
+
+        let item = try await storage.save(
+            ClipDraft(
+                payload: .text("罕见二字词貔貅测试内容"),
+                sourceBundleID: "com.google.Chrome",
+                sourceAppName: "Google Chrome",
+                timestamp: 5_000
+            )
+        ).item
+
+        let hitsBeforeDelete = try await searchService.search(rawText: "貔貅")
+        XCTAssertEqual(hitsBeforeDelete.items.map(\.id), [item.id])
+        let countBeforeDelete = try await searchService.count(query: hitsBeforeDelete.query)
+        XCTAssertEqual(countBeforeDelete, .exact(1))
+
+        // 删除后 clips_cjk_ad 触发器必须自动清理 clips_cjk_fts
+        let deleted = try await storage.delete(id: item.id)
+        XCTAssertTrue(deleted)
+
+        let hitsAfterDelete = try await searchService.search(rawText: "貔貅")
+        XCTAssertTrue(hitsAfterDelete.items.isEmpty)
+        let countAfterDelete = try await searchService.count(query: hitsAfterDelete.query)
+        XCTAssertEqual(countAfterDelete, .exact(0))
+    }
 }

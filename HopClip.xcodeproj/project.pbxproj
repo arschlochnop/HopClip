@@ -23,6 +23,8 @@
 		100000140000000000000001 /* SearchBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000150000000000000001 /* SearchBarView.swift */; };
 		100000150000000000000001 /* FallbackToastController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000160000000000000001 /* FallbackToastController.swift */; };
 		100000160000000000000001 /* AccessibilityGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000170000000000000001 /* AccessibilityGuideView.swift */; };
+		100000170000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000180000000000000001 /* SettingsView.swift */; };
+		100000180000000000000001 /* SettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000190000000000000001 /* SettingsViewModel.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -43,6 +45,8 @@
 		200000150000000000000001 /* SearchBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchBarView.swift; sourceTree = "<group>"; };
 		200000160000000000000001 /* FallbackToastController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FallbackToastController.swift; sourceTree = "<group>"; };
 		200000170000000000000001 /* AccessibilityGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityGuideView.swift; sourceTree = "<group>"; };
+		200000180000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		200000190000000000000001 /* SettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -99,8 +103,18 @@
 				200000130000000000000001 /* HistoryPanelView.swift */,
 				200000140000000000000001 /* PreviewPaneView.swift */,
 				200000150000000000000001 /* SearchBarView.swift */,
+				400000080000000000000001 /* Settings */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		400000080000000000000001 /* Settings */ = {
+			isa = PBXGroup;
+			children = (
+				200000180000000000000001 /* SettingsView.swift */,
+				200000190000000000000001 /* SettingsViewModel.swift */,
+			);
+			path = Settings;
 			sourceTree = "<group>";
 		};
 		400000030000000000000001 /* App */ = {
@@ -220,6 +234,8 @@
 				100000140000000000000001 /* SearchBarView.swift in Sources */,
 				100000150000000000000001 /* FallbackToastController.swift in Sources */,
 				100000160000000000000001 /* AccessibilityGuideView.swift in Sources */,
+				100000170000000000000001 /* SettingsView.swift in Sources */,
+				100000180000000000000001 /* SettingsViewModel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

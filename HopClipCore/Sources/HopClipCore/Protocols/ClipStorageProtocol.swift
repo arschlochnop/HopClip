@@ -40,4 +40,22 @@ public protocol ClipStorageProtocol: Sendable {
 
     /// 基于 FTS5 trigram 虚拟表的子串搜索（>=3 字符），结果按置顶优先 + last_used_at 倒序返回
     func searchFTSTrigram(term: String, limit: Int) async throws -> [ClipListItem]
+
+    /// 获取存储统计信息（总条数、置顶条数、数据库大小、blobs/thumbnails 磁盘占用）
+    func fetchStorageStats() async throws -> StorageStats
+
+    /// 清空历史记录并清理关联磁盘文件（默认保留置顶项，includePinned = true 时一并删除置顶项），返回删除条数
+    func clearAll(includePinned: Bool) async throws -> Int
+
+    /// 按可选清理策略执行清理（按保留天数 / 按最大条数，均严格跳过置顶项），返回删除条数
+    func applyRetentionPolicy(_ policy: RetentionPolicy, now: TimeInterval) async throws -> Int
+
+    /// 以流式分批方式导出全部历史到 JSON 文件（仅含文本与元数据，blob 以相对路径引用，不占全量内存），返回导出条数
+    func exportJSON(to fileURL: URL) async throws -> Int
+}
+
+public extension ClipStorageProtocol {
+    func applyRetentionPolicy(_ policy: RetentionPolicy) async throws -> Int {
+        try await applyRetentionPolicy(policy, now: Date().timeIntervalSince1970)
+    }
 }

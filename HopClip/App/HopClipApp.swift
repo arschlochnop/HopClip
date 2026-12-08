@@ -1,5 +1,5 @@
 // HopClipApp.swift
-// HopClip 菜单栏应用入口（阶段 5：接入 PasteService、首次启动辅助功能权限检测与引导窗口）
+// HopClip 菜单栏应用入口（阶段 6：完整菜单栏菜单、标准设置窗口与可选清理策略调度）
 
 import AppKit
 import SwiftUI
@@ -35,6 +35,13 @@ struct HopClipApp: App {
                     }
                 }
 
+                Button("设置…") {
+                    DispatchQueue.main.async {
+                        appState.showSettings()
+                    }
+                }
+                .keyboardShortcut(",")
+
                 if let lastError = appState.lastMonitorError {
                     Text("最近错误：\(lastError)")
                         .foregroundStyle(.secondary)
@@ -60,7 +67,7 @@ struct HopClipApp: App {
     }
 }
 
-/// 负责应用启动时组装 Storage、SearchService、ClipboardMonitor、PasteService、PanelController 与权限引导
+/// 负责应用启动时组装核心层、历史面板、权限引导窗、设置窗口与可选清理定时任务
 @MainActor
 final class AppRuntimeState: ObservableObject {
     private static let hasShownAccessibilityGuideKey = "com.hopclip.hasShownAccessibilityGuide"
@@ -74,12 +81,16 @@ final class AppRuntimeState: ObservableObject {
     private(set) var clipStorage: SQLiteClipStorage?
     private(set) var searchService: SQLiteSearchService?
     private(set) var ignoredAppsStore: IgnoredAppsStore?
+    private(set) var retentionPolicyStore: RetentionPolicyStore?
     private(set) var clipboardMonitor: ClipboardMonitor?
     private(set) var pasteService: PasteService?
     private(set) var panelController: PanelController?
 
     private let accessibilityChecker = AccessibilityChecker()
     private var accessibilityGuideController: AccessibilityGuideWindowController?
+    private var settingsWindowController: SettingsWindowController?
+    private var retentionTimer: Timer?
+    private var dataDirectoryURL: URL?
 
     init() {
         self.isAccessibilityTrusted = accessibilityChecker.isTrusted
@@ -94,6 +105,7 @@ final class AppRuntimeState: ObservableObject {
             let storage = SQLiteClipStorage(databaseManager: dbManager, blobStore: blobStore)
             let search = SQLiteSearchService(databaseManager: dbManager)
             let ignoredApps = IgnoredAppsStore()
+            let retentionStore = RetentionPolicyStore()
 
             let monitor = ClipboardMonitor(
                 storage: storage,
@@ -122,17 +134,18 @@ final class AppRuntimeState: ObservableObject {
             )
             let controller = PanelController(viewModel: viewModel)
 
+            self.dataDirectoryURL = paths.rootDirectoryURL
             self.databaseManager = dbManager
             self.clipStorage = storage
             self.searchService = search
             self.ignoredAppsStore = ignoredApps
+            self.retentionPolicyStore = retentionStore
             self.clipboardMonitor = monitor
             self.pasteService = paste
             self.panelController = controller
 
             monitor.start()
-
-            // 首次启动检测辅助功能权限，未授权时弹出引导窗口（SPEC 3.5）
+            scheduleRetentionCleanup()
             checkAccessibilityOnFirstLaunch()
         } catch {
             self.initializationError = error.localizedDescription
@@ -142,6 +155,30 @@ final class AppRuntimeState: ObservableObject {
     func showPanel() {
         refreshAccessibilityStatus()
         panelController?.show()
+    }
+
+    func showSettings() {
+        guard let storage = clipStorage,
+              let ignoredApps = ignoredAppsStore,
+              let retentionStore = retentionPolicyStore,
+              let dataDir = dataDirectoryURL else {
+            return
+        }
+
+        if settingsWindowController == nil {
+            let vm = SettingsViewModel(
+                storage: storage,
+                ignoredAppsStore: ignoredApps,
+                retentionPolicyStore: retentionStore,
+                accessibilityChecker: accessibilityChecker,
+                dataDirectoryURL: dataDir,
+                onAccessibilityTrustChanged: { [weak self] trusted in
+                    self?.isAccessibilityTrusted = trusted
+                }
+            )
+            settingsWindowController = SettingsWindowController(viewModel: vm)
+        }
+        settingsWindowController?.show()
     }
 
     func showAccessibilityGuide() {
@@ -168,9 +205,37 @@ final class AppRuntimeState: ObservableObject {
     }
 
     func stop() {
+        retentionTimer?.invalidate()
+        retentionTimer = nil
+        settingsWindowController?.close()
         accessibilityGuideController?.close()
         panelController?.hide()
         clipboardMonitor?.stop()
+    }
+
+    /// 启动时与每小时在后台按需执行一次可选清理策略（默认关闭时直接空转返回）
+    private func scheduleRetentionCleanup() {
+        runRetentionCleanupIfEnabled()
+
+        let timer = Timer(timeInterval: 3_600, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.runRetentionCleanupIfEnabled()
+            }
+        }
+        timer.tolerance = 300
+        RunLoop.main.add(timer, forMode: .common)
+        self.retentionTimer = timer
+    }
+
+    private func runRetentionCleanupIfEnabled() {
+        guard let storage = clipStorage,
+              let policy = retentionPolicyStore?.policy,
+              policy.isEnabled else {
+            return
+        }
+        Task.detached(priority: .utility) {
+            _ = try? await storage.applyRetentionPolicy(policy)
+        }
     }
 
     private func checkAccessibilityOnFirstLaunch() {

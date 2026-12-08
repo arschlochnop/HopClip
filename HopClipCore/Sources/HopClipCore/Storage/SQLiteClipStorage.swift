@@ -317,6 +317,280 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
         }
     }
 
+    // MARK: - 存储统计、清空、可选清理策略与流式 JSON 导出
+
+    public func fetchStorageStats() async throws -> StorageStats {
+        let counts: (total: Int, pinned: Int) = try await databaseManager.dbPool.read { db in
+            let row = try Row.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END), 0) AS pinned FROM clips"
+            )
+            let total: Int = row?["total"] ?? 0
+            let pinned: Int = row?["pinned"] ?? 0
+            return (total, pinned)
+        }
+
+        let dbManager = self.databaseManager
+        let store = self.blobStore
+        let diskSizes: (UInt64, UInt64, UInt64) = try await Task.detached(priority: .utility) {
+            let dbBytes = dbManager.databaseFilesByteSize()
+            let blobsBytes = try store.totalBlobsByteSize()
+            let thumbsBytes = try store.totalThumbnailsByteSize()
+            return (dbBytes, blobsBytes, thumbsBytes)
+        }.value
+
+        return StorageStats(
+            totalCount: counts.total,
+            pinnedCount: counts.pinned,
+            databaseBytes: diskSizes.0,
+            blobsBytes: diskSizes.1,
+            thumbnailsBytes: diskSizes.2
+        )
+    }
+
+    public func clearAll(includePinned: Bool) async throws -> Int {
+        let batchSize = 1_000
+        var totalDeleted = 0
+
+        // 分批删除，防止大规模清空时一次性占用过多内存并保持 FTS5 触发器同步
+        while true {
+            let deletedBatch: [CleanupTarget] = try await databaseManager.dbPool.write { db in
+                let selectSQL = includePinned
+                    ? "SELECT id, type, content_hash, blob_path, thumbnail_path FROM clips LIMIT ?"
+                    : "SELECT id, type, content_hash, blob_path, thumbnail_path FROM clips WHERE is_pinned = 0 LIMIT ?"
+                let targets = try CleanupTarget.fetchAll(db, sql: selectSQL, arguments: [batchSize])
+                guard !targets.isEmpty else { return [] }
+
+                let placeholders = Array(repeating: "?", count: targets.count).joined(separator: ", ")
+                let ids: [any DatabaseValueConvertible] = targets.map(\.id)
+                try db.execute(
+                    sql: "DELETE FROM clips WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(ids)
+                )
+                return targets
+            }
+
+            if deletedBatch.isEmpty {
+                break
+            }
+            cleanupDiskFiles(for: deletedBatch)
+            totalDeleted += deletedBatch.count
+        }
+
+        // 同步清理已无引用的来源应用并回收 WAL 文件空间
+        if totalDeleted > 0 {
+            try await databaseManager.dbPool.write { db in
+                try db.execute(sql: """
+                    DELETE FROM apps
+                    WHERE bundle_id NOT IN (
+                        SELECT DISTINCT source_bundle_id FROM clips WHERE source_bundle_id IS NOT NULL
+                    )
+                    """)
+            }
+            try? await databaseManager.dbPool.writeWithoutTransaction { db in
+                try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE);")
+            }
+        }
+
+        return totalDeleted
+    }
+
+    public func applyRetentionPolicy(_ policy: RetentionPolicy, now: TimeInterval) async throws -> Int {
+        guard policy.isEnabled else { return 0 }
+
+        let batchSize = 1_000
+        var totalDeleted = 0
+
+        // 1. 按保留天数清理（严格跳过置顶项）
+        if let maxAgeDays = policy.maxAgeDays {
+            let cutoff = now - Double(maxAgeDays) * 86_400.0
+            while true {
+                let batch: [CleanupTarget] = try await databaseManager.dbPool.write { db in
+                    let targets = try CleanupTarget.fetchAll(
+                        db,
+                        sql: """
+                            SELECT id, type, content_hash, blob_path, thumbnail_path
+                            FROM clips
+                            WHERE is_pinned = 0 AND last_used_at < ?
+                            LIMIT ?
+                            """,
+                        arguments: [cutoff, batchSize]
+                    )
+                    guard !targets.isEmpty else { return [] }
+
+                    let placeholders = Array(repeating: "?", count: targets.count).joined(separator: ", ")
+                    let ids: [any DatabaseValueConvertible] = targets.map(\.id)
+                    try db.execute(
+                        sql: "DELETE FROM clips WHERE id IN (\(placeholders))",
+                        arguments: StatementArguments(ids)
+                    )
+                    return targets
+                }
+
+                if batch.isEmpty { break }
+                cleanupDiskFiles(for: batch)
+                totalDeleted += batch.count
+            }
+        }
+
+        // 2. 按最大非置顶条数清理（严格跳过置顶项，优先淘汰最久未使用的非置顶条目）
+        if let maxItemCount = policy.maxItemCount {
+            while true {
+                let unpinnedCount: Int = try await databaseManager.dbPool.read { db in
+                    try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM clips WHERE is_pinned = 0") ?? 0
+                }
+                let excess = unpinnedCount - maxItemCount
+                guard excess > 0 else { break }
+
+                let toDeleteCount = min(excess, batchSize)
+                let batch: [CleanupTarget] = try await databaseManager.dbPool.write { db in
+                    let targets = try CleanupTarget.fetchAll(
+                        db,
+                        sql: """
+                            SELECT id, type, content_hash, blob_path, thumbnail_path
+                            FROM clips
+                            WHERE is_pinned = 0
+                            ORDER BY last_used_at ASC, id ASC
+                            LIMIT ?
+                            """,
+                        arguments: [toDeleteCount]
+                    )
+                    guard !targets.isEmpty else { return [] }
+
+                    let placeholders = Array(repeating: "?", count: targets.count).joined(separator: ", ")
+                    let ids: [any DatabaseValueConvertible] = targets.map(\.id)
+                    try db.execute(
+                        sql: "DELETE FROM clips WHERE id IN (\(placeholders))",
+                        arguments: StatementArguments(ids)
+                    )
+                    return targets
+                }
+
+                if batch.isEmpty { break }
+                cleanupDiskFiles(for: batch)
+                totalDeleted += batch.count
+            }
+        }
+
+        return totalDeleted
+    }
+
+    public func exportJSON(to fileURL: URL) async throws -> Int {
+        let dbPool = self.databaseManager.dbPool
+
+        // 流式分批写入 JSON 数组（每批 500 条），即使导出百万条也不加载全量数据到内存
+        return try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let parentDir = fileURL.deletingLastPathComponent()
+            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+
+            if fm.fileExists(atPath: fileURL.path) {
+                try fm.removeItem(at: fileURL)
+            }
+            fm.createFile(atPath: fileURL.path, contents: nil)
+
+            let handle = try FileHandle(forWritingTo: fileURL)
+            defer {
+                try? handle.close()
+            }
+
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+
+            try handle.write(contentsOf: Data("[\n".utf8))
+
+            let batchSize = 500
+            var cursor: KeysetCursor? = nil
+            var exportedCount = 0
+            let separatorData = Data(",\n".utf8)
+
+            while true {
+                let currentCursor = cursor
+                let items: [ClipItem] = try await dbPool.read { db in
+                    if let currentCursor {
+                        return try ClipItem.fetchAll(
+                            db,
+                            sql: """
+                                SELECT * FROM clips
+                                WHERE (is_pinned, last_used_at, id) < (?, ?, ?)
+                                ORDER BY is_pinned DESC, last_used_at DESC, id DESC
+                                LIMIT ?
+                                """,
+                            arguments: [currentCursor.isPinned ? 1 : 0, currentCursor.lastUsedAt, currentCursor.id, batchSize]
+                        )
+                    } else {
+                        return try ClipItem.fetchAll(
+                            db,
+                            sql: """
+                                SELECT * FROM clips
+                                ORDER BY is_pinned DESC, last_used_at DESC, id DESC
+                                LIMIT ?
+                                """,
+                            arguments: [batchSize]
+                        )
+                    }
+                }
+
+                if items.isEmpty {
+                    break
+                }
+
+                var chunkBuffer = Data()
+                for item in items {
+                    if exportedCount > 0 {
+                        chunkBuffer.append(separatorData)
+                    }
+                    let record = ClipExportRecord(from: item)
+                    let encoded = try encoder.encode(record)
+                    chunkBuffer.append(encoded)
+                    exportedCount += 1
+                }
+                try handle.write(contentsOf: chunkBuffer)
+
+                if items.count < batchSize {
+                    break
+                }
+                if let last = items.last {
+                    cursor = KeysetCursor(isPinned: last.isPinned, lastUsedAt: last.lastUsedAt, id: last.id)
+                }
+            }
+
+            try handle.write(contentsOf: Data("\n]\n".utf8))
+            return exportedCount
+        }.value
+    }
+
+    private struct CleanupTarget: Decodable, FetchableRecord {
+        let id: Int64
+        let type: String
+        let contentHash: String
+        let blobPath: String?
+        let thumbnailPath: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case type
+            case contentHash = "content_hash"
+            case blobPath = "blob_path"
+            case thumbnailPath = "thumbnail_path"
+        }
+    }
+
+    private func cleanupDiskFiles(for targets: [CleanupTarget]) {
+        for target in targets {
+            if let blobPath = target.blobPath {
+                try? blobStore.deleteBlob(relativePath: blobPath)
+            }
+            if let thumbnailPath = target.thumbnailPath {
+                try? blobStore.deleteThumbnail(relativePath: thumbnailPath)
+            }
+            if target.type == ClipType.richText.rawValue,
+               let companionTextPath = blobStore.existingBlobPath(hash: target.contentHash, fileExtension: "txt") {
+                try? blobStore.deleteBlob(relativePath: companionTextPath)
+            }
+        }
+    }
+
     // MARK: - 内部写入辅助
 
     private struct PreparedArtifact {

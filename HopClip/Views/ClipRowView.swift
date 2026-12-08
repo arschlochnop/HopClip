@@ -1,5 +1,5 @@
 // ClipRowView.swift
-// 左侧列表单行视图（SPEC 4.4）：行高 40pt，应用图标 20pt + 首行摘要 13pt + 置顶图钉 + 前 9 条 ⌘1~⌘9，不显示相对时间
+// 左侧列表单行视图（方案 A+）：行高 46pt 双行布局 + 柔和半透品牌蓝选中态 + OCR 徽标与片段高亮 + 暖琥珀置顶星标
 
 import AppKit
 import HopClipCore
@@ -13,6 +13,7 @@ struct ClipRowView: View, Equatable {
     let highlightKeywords: [String]
     let thumbnailCache: ThumbnailImageCache
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var thumbnailImage: NSImage?
 
     static func == (lhs: ClipRowView, rhs: ClipRowView) -> Bool {
@@ -23,45 +24,66 @@ struct ClipRowView: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            // 来源应用图标（20pt）
-            Image(nsImage: AppIconCache.shared.icon(forBundleID: item.sourceBundleID))
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 20, height: 20)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        HStack(spacing: 9) {
+            leadingIconOrThumbnail
 
-            // 按内容类型展示辅助图标或小缩略图
-            leadingContentAccessory
+            VStack(alignment: .leading, spacing: 2) {
+                // 第一行：置顶星标 + 标题/首行摘要 + OCR 徽标
+                HStack(spacing: 5) {
+                    if item.isPinned {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.orange)
+                    }
 
-            // 首行摘要（13pt，单行省略号，搜索命中关键词加粗并用强调色标出）
-            Text(highlightedSummary)
-                .font(.system(size: 13))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(highlightedPrimaryLine)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 行尾置顶图钉图标
-            if item.isPinned {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
+                    if item.hasOCRText {
+                        Text("OCR")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                            )
+                    }
+                }
+
+                // 第二行：来源应用名（截图含 OCR 时展示 OCR 摘要）
+                Text(highlightedSecondaryLine)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 仅当前结果集前 9 条（索引 0..<9）显示快捷键提示 ⌘1~⌘9
+            // 右侧快捷键提示（仅前 9 条）
             if rowIndex < 9 {
                 Text("⌘\(rowIndex + 1)")
-                    .font(.system(size: 11, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
                     .fixedSize()
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 40)
+        .frame(height: 46)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isSelected ? Color.accentColor : Color.clear)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.13) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(
+                    isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.42 : 0.34) : Color.clear,
+                    lineWidth: 1
+                )
         )
         .contentShape(Rectangle())
         .task(id: item.thumbnailPath) {
@@ -78,54 +100,83 @@ struct ClipRowView: View, Equatable {
     }
 
     @ViewBuilder
-    private var leadingContentAccessory: some View {
-        switch item.type {
-        case .image:
-            if let thumbnailImage {
-                Image(nsImage: thumbnailImage)
+    private var leadingIconOrThumbnail: some View {
+        if item.type == .image, let thumbnailImage {
+            Image(nsImage: thumbnailImage)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: 28, height: 28)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
+        } else {
+            ZStack(alignment: .bottomTrailing) {
+                Image(nsImage: AppIconCache.shared.icon(forBundleID: item.sourceBundleID))
                     .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 24, height: 24)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            } else {
-                Image(systemName: "photo")
-                    .font(.system(size: 13))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
-                    .frame(width: 20, height: 20)
+                    .interpolation(.high)
+                    .frame(width: 22, height: 22)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+                if item.type == .image || item.type == .file {
+                    Image(systemName: item.type == .image ? "photo.fill" : "doc.fill")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.secondary)
+                        .padding(1.5)
+                        .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
+                        .offset(x: 3, y: 3)
+                }
             }
-        case .file:
-            Image(systemName: "doc")
-                .font(.system(size: 13))
-                .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
-                .frame(width: 16, height: 16)
-        case .text, .richText:
-            EmptyView()
+            .frame(width: 26, height: 26)
         }
     }
 
-    private var highlightedSummary: AttributedString {
-        let displayText = item.previewText.isEmpty ? fallbackLabel : item.previewText
-        var attributed = AttributedString(displayText)
-        attributed.foregroundColor = isSelected ? Color.white : Color.primary
-
-        guard !highlightKeywords.isEmpty else {
-            return attributed
+    private var highlightedPrimaryLine: AttributedString {
+        let raw: String
+        if let title = item.title, !title.isEmpty {
+            raw = title
+        } else if item.hasOCRText, let ocr = item.ocrPreview {
+            raw = collapsedSingleLine(ocr)
+        } else if !item.previewText.isEmpty {
+            raw = item.previewText
+        } else {
+            raw = fallbackLabel
         }
+        return makeHighlighted(raw, fontSize: 12.5, baseColor: .primary)
+    }
 
-        let ranges = HighlightRangeFinder.findRanges(in: displayText, keywords: highlightKeywords)
+    private var highlightedSecondaryLine: AttributedString {
+        let appLabel = item.sourceAppName ?? item.sourceBundleID ?? "未知应用"
+        if item.title?.isEmpty == false {
+            let snippet = item.hasOCRText ? collapsedSingleLine(item.ocrPreview ?? "") : item.previewText
+            return makeHighlighted(snippet.isEmpty ? appLabel : snippet, fontSize: 11, baseColor: .secondary)
+        }
+        if item.type == .image, let w = item.imageWidth, let h = item.imageHeight {
+            return AttributedString("\(appLabel) · \(w)×\(h)")
+        }
+        return AttributedString(appLabel)
+    }
+
+    private func makeHighlighted(_ text: String, fontSize: CGFloat, baseColor: Color) -> AttributedString {
+        var attributed = AttributedString(text)
+        attributed.foregroundColor = baseColor
+        guard !highlightKeywords.isEmpty else { return attributed }
+
+        let ranges = HighlightRangeFinder.findRanges(in: text, keywords: highlightKeywords)
         for range in ranges {
             if let attrRange = Range(range, in: attributed) {
-                attributed[attrRange].font = .system(size: 13, weight: .bold)
-                if isSelected {
-                    // 选中行背景本身已是强调色，使用反白加粗 + 下划线保持清晰辨识度
-                    attributed[attrRange].foregroundColor = .white
-                    attributed[attrRange].underlineStyle = .single
-                } else {
-                    attributed[attrRange].foregroundColor = .accentColor
-                }
+                attributed[attrRange].font = .system(size: fontSize, weight: .bold)
+                attributed[attrRange].foregroundColor = .accentColor
             }
         }
         return attributed
+    }
+
+    private func collapsedSingleLine(_ text: String) -> String {
+        text.replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var fallbackLabel: String {

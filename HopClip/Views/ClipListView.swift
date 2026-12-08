@@ -1,5 +1,5 @@
 // ClipListView.swift
-// 左侧懒加载分页结果列表：原生 mouseDown 0ms 单击/双击 + NSTrackingArea(.activeAlways) 悬停自动切换（与键盘 ↑↓ 互不抢焦点）
+// 左侧懒加载分页结果列表：原生 mouseDown 0ms 单击/双击 + rightMouseDown 右键菜单 + NSTrackingArea 悬停自动切换
 
 import AppKit
 import HopClipCore
@@ -29,87 +29,137 @@ final class PointerHoverGate {
     }
 }
 
-/// 左侧结果列表视图（SPEC 3.3 / 4.4 / 4.6）
+/// 列表右键菜单动作集合（由 RowInteractionNSView 在 mouseRightDown 时直接弹出原生 NSMenu）
+struct RowContextActions {
+    let isPinned: Bool
+    let hasOCRText: Bool
+    let onPasteOriginal: () -> Void
+    let onPastePlainText: () -> Void
+    let onCopyOnly: () -> Void
+    let onCopyOCRText: () -> Void
+    let onTogglePin: () -> Void
+    let onDelete: () -> Void
+}
+
+/// 左侧结果列表视图（方案 A+）
 struct ClipListView: View {
     @ObservedObject var viewModel: PanelViewModel
     let onRowSingleClick: (ClipListItem) -> Void
     let onRowDoubleClick: (ClipListItem) -> Void
 
-    var body: some View {
-        Group {
-            if viewModel.items.isEmpty && !viewModel.isLoadingPage {
-                VStack {
-                    Spacer()
-                    Text(viewModel.emptyStateMessage)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        LazyVStack(spacing: 2) {
-                            ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { index, item in
-                                ClipRowView(
-                                    item: item,
-                                    rowIndex: index,
-                                    isSelected: item.id == viewModel.selectedID,
-                                    highlightKeywords: viewModel.activeQuery.keywords,
-                                    thumbnailCache: viewModel.thumbnailCache
-                                )
-                                .equatable()
-                                .overlay {
-                                    // 原生事件捕获：悬停即切换选中 + mouseDown 0ms 单击/双击
-                                    InstantRowInteractionCatcher(
-                                        onHoverSelect: {
-                                            viewModel.select(id: item.id, fromKeyboard: false)
-                                        },
-                                        onSingleClick: { onRowSingleClick(item) },
-                                        onDoubleClick: { onRowDoubleClick(item) }
-                                    )
-                                }
-                                .id(item.id)
-                                .onAppear {
-                                    viewModel.loadNextPageIfNeeded(currentItem: item)
-                                }
-                            }
+    @Environment(\.colorScheme) private var colorScheme
 
-                            if viewModel.isLoadingPage && !viewModel.items.isEmpty {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .padding(.vertical, 8)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+    var body: some View {
+        VStack(spacing: 0) {
+            Group {
+                if viewModel.items.isEmpty && !viewModel.isLoadingPage {
+                    VStack(spacing: 6) {
+                        Spacer()
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.tertiary)
+                        Text(viewModel.emptyStateMessage)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                        Spacer()
                     }
-                    // 仅键盘 ↑/↓ 导航时自动滚动可见，鼠标悬停/点击不再触发多余滚动重排
-                    .onChange(of: viewModel.keyboardScrollTrigger) { _, _ in
-                        guard let targetID = viewModel.selectedID else { return }
-                        withAnimation(.none) {
-                            proxy.scrollTo(targetID)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical) {
+                            LazyVStack(spacing: 3) {
+                                ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { index, item in
+                                    ClipRowView(
+                                        item: item,
+                                        rowIndex: index,
+                                        isSelected: item.id == viewModel.selectedID,
+                                        highlightKeywords: viewModel.activeQuery.keywords,
+                                        thumbnailCache: viewModel.thumbnailCache
+                                    )
+                                    .equatable()
+                                    .overlay {
+                                        // 原生事件捕获：悬停自动切换 + 0ms 单击/双击 + 右键原生上下文菜单
+                                        InstantRowInteractionCatcher(
+                                            onHoverSelect: {
+                                                viewModel.select(id: item.id, fromKeyboard: false)
+                                            },
+                                            onSingleClick: { onRowSingleClick(item) },
+                                            onDoubleClick: { onRowDoubleClick(item) },
+                                            contextActions: RowContextActions(
+                                                isPinned: item.isPinned,
+                                                hasOCRText: item.hasOCRText,
+                                                onPasteOriginal: { viewModel.pasteItem(id: item.id, asPlainText: false) },
+                                                onPastePlainText: { viewModel.pasteItem(id: item.id, asPlainText: true) },
+                                                onCopyOnly: { viewModel.copyItemOnly(id: item.id) },
+                                                onCopyOCRText: { viewModel.copyOCRText(for: item.id) },
+                                                onTogglePin: { viewModel.togglePin(id: item.id) },
+                                                onDelete: { viewModel.deleteItem(id: item.id) }
+                                            )
+                                        )
+                                    }
+                                    .id(item.id)
+                                    .onAppear {
+                                        viewModel.loadNextPageIfNeeded(currentItem: item)
+                                    }
+                                }
+
+                                if viewModel.isLoadingPage && !viewModel.items.isEmpty {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .padding(.vertical, 8)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                        }
+                        .onChange(of: viewModel.keyboardScrollTrigger) { _, _ in
+                            guard let targetID = viewModel.selectedID else { return }
+                            withAnimation(.none) {
+                                proxy.scrollTo(targetID)
+                            }
                         }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Rectangle()
+                .fill(HopClipSurface.hairlineBorder(for: colorScheme))
+                .frame(height: 1)
+
+            // 列表底部轻提示条
+            HStack {
+                Text("右键条目展开全部操作")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("双击粘贴")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(HopClipSurface.subBarFill(for: colorScheme))
         }
     }
 }
 
 /// 轻量 AppKit 交互捕获视图：
-/// - 通过 NSTrackingArea(.activeAlways) 在 non-activating NSPanel 内可靠接收悬停与移动事件，光标移到条目上即自动切换预览；
-/// - 通过 mouseDown 0ms 响应单击与双击，无 SwiftUI 双击超时延迟。
+/// - NSTrackingArea(.activeAlways) 在 non-activating NSPanel 内实时响应鼠标悬停切换；
+/// - mouseDown 0ms 响应单击与双击；
+/// - rightMouseDown 直接弹出原生 NSMenu 上下文菜单（绕开 SwiftUI contextMenu 在 non-activating panel 下的兼容问题）。
 private struct InstantRowInteractionCatcher: NSViewRepresentable {
     let onHoverSelect: () -> Void
     let onSingleClick: () -> Void
     let onDoubleClick: () -> Void
+    let contextActions: RowContextActions
 
     func makeNSView(context: Context) -> RowInteractionNSView {
         let view = RowInteractionNSView()
         view.onHoverSelect = onHoverSelect
         view.onSingleClick = onSingleClick
         view.onDoubleClick = onDoubleClick
+        view.contextActions = contextActions
         return view
     }
 
@@ -117,6 +167,7 @@ private struct InstantRowInteractionCatcher: NSViewRepresentable {
         nsView.onHoverSelect = onHoverSelect
         nsView.onSingleClick = onSingleClick
         nsView.onDoubleClick = onDoubleClick
+        nsView.contextActions = contextActions
     }
 }
 
@@ -124,6 +175,7 @@ private final class RowInteractionNSView: NSView {
     var onHoverSelect: (() -> Void)?
     var onSingleClick: (() -> Void)?
     var onDoubleClick: (() -> Void)?
+    var contextActions: RowContextActions?
 
     private var trackingArea: NSTrackingArea?
 
@@ -132,7 +184,6 @@ private final class RowInteractionNSView: NSView {
         if let trackingArea {
             removeTrackingArea(trackingArea)
         }
-        // 使用 .activeAlways 确保在 non-activating NSPanel（App 未激活状态）下仍能实时响应鼠标悬停
         let options: NSTrackingArea.Options = [
             .mouseEnteredAndExited,
             .mouseMoved,
@@ -167,4 +218,51 @@ private final class RowInteractionNSView: NSView {
             onSingleClick?()
         }
     }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onSingleClick?()
+        guard let actions = contextActions else { return }
+        let menu = buildContextMenu(actions: actions)
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    private func buildContextMenu(actions: RowContextActions) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        menu.addItem(makeItem(title: "原样粘贴", symbol: "doc.on.clipboard", action: #selector(handlePasteOriginal)))
+        menu.addItem(makeItem(title: "粘贴为纯文本", symbol: "text.alignleft", action: #selector(handlePastePlainText)))
+        menu.addItem(makeItem(title: "仅复制到剪贴板", symbol: "doc.on.doc", action: #selector(handleCopyOnly)))
+
+        if actions.hasOCRText {
+            menu.addItem(makeItem(title: "复制 OCR 识别文字", symbol: "text.viewfinder", action: #selector(handleCopyOCR)))
+        }
+
+        menu.addItem(.separator())
+
+        menu.addItem(makeItem(
+            title: actions.isPinned ? "取消置顶" : "置顶条目",
+            symbol: actions.isPinned ? "star.slash" : "star",
+            action: #selector(handleTogglePin)
+        ))
+
+        menu.addItem(.separator())
+
+        menu.addItem(makeItem(title: "删除条目", symbol: "trash", action: #selector(handleDelete)))
+        return menu
+    }
+
+    private func makeItem(title: String, symbol: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        return item
+    }
+
+    @objc private func handlePasteOriginal() { contextActions?.onPasteOriginal() }
+    @objc private func handlePastePlainText() { contextActions?.onPastePlainText() }
+    @objc private func handleCopyOnly() { contextActions?.onCopyOnly() }
+    @objc private func handleCopyOCR() { contextActions?.onCopyOCRText() }
+    @objc private func handleTogglePin() { contextActions?.onTogglePin() }
+    @objc private func handleDelete() { contextActions?.onDelete() }
 }

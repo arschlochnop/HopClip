@@ -29,3 +29,13 @@ public enum RichTextFormat: String, Codable, Sendable, DatabaseValueConvertible 
         }
     }
 }
+
+/// 图片离线 OCR 处理状态（v3 起用于避免重复扫描图片）
+public enum OCRStatus: Int, Codable, Sendable, DatabaseValueConvertible {
+    /// 尚未识别（默认态）
+    case pending = 0
+    /// 已识别出有效文字并写入 ocr_text 与全文索引
+    case completed = 1
+    /// 已处理但无有效文字或识别失败（不再重复入队）
+    case emptyOrFailed = 2
+}

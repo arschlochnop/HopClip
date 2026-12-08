@@ -141,7 +141,10 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
 
             let trigramExpr = QueryParser.buildFTS5MatchExpression(for: query.ftsKeywords)
             let cjkBigramExpr = QueryParser.buildFTS5MatchExpression(for: query.cjkBigramKeywords)
-            let hasStructuredFilters = matchedBundleIDs != nil || query.typeFilter != nil || query.pinnedOnly
+            let hasStructuredFilters = matchedBundleIDs != nil
+                || query.typeFilter != nil
+                || query.pinnedOnly
+                || query.timeRange != nil
 
             let rawCount: Int
 
@@ -266,8 +269,7 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
         args.append(fetchLimit)
 
         let sql = """
-            SELECT c.id, c.type, c.preview_text, c.source_bundle_id, c.source_app_name,
-                   c.last_used_at, c.is_pinned, c.thumbnail_path, c.image_width, c.image_height
+            SELECT \(ClipListItem.aliasedSelectColumnSQL("c"))
             FROM \(ftsTableName) f
             JOIN clips c ON c.id = f.rowid
             WHERE \(conditions.joined(separator: " AND "))
@@ -342,8 +344,7 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
 
         let whereClause = conditions.isEmpty ? "" : "WHERE \(conditions.joined(separator: " AND "))"
         let sql = """
-            SELECT c.id, c.type, c.preview_text, c.source_bundle_id, c.source_app_name,
-                   c.last_used_at, c.is_pinned, c.thumbnail_path, c.image_width, c.image_height
+            SELECT \(ClipListItem.aliasedSelectColumnSQL("c"))
             FROM clips c
             \(whereClause)
             ORDER BY c.is_pinned DESC, c.last_used_at DESC, c.id DESC
@@ -390,6 +391,17 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
             }
         }
 
+        if let timeRange = query.timeRange {
+            if let start = timeRange.startTimestamp {
+                conditions.append("c.last_used_at >= ?")
+                args.append(start)
+            }
+            if let end = timeRange.endTimestamp {
+                conditions.append("c.last_used_at < ?")
+                args.append(end)
+            }
+        }
+
         if let cursor {
             conditions.append("(c.is_pinned, c.last_used_at, c.id) < (?, ?, ?)")
             args.append(cursor.isPinned ? 1 : 0)
@@ -404,8 +416,11 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
         keywords: [String]
     ) {
         for keyword in keywords {
-            conditions.append("c.text_content LIKE ? ESCAPE '\\'")
-            args.append(QueryParser.makeEscapedLikePattern(for: keyword))
+            let pattern = QueryParser.makeEscapedLikePattern(for: keyword)
+            conditions.append("(c.title LIKE ? ESCAPE '\\' OR c.text_content LIKE ? ESCAPE '\\' OR c.ocr_text LIKE ? ESCAPE '\\')")
+            args.append(pattern)
+            args.append(pattern)
+            args.append(pattern)
         }
     }
 }

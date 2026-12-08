@@ -152,3 +152,40 @@
 - 遇到规格没覆盖或有歧义的地方，先问我，不要自行假设
 - 不要提前实现后续阶段的功能
 - 每个阶段完成后做一次 git commit
+
+---
+
+## 7. v0.2 ~ v0.4 迭代规格（已确认）
+
+### 7.1 交互设计原则（按钮与菜单优先，零记忆负担）
+- 平时仅需记住 3 个基础键：`⌥⌘C` 唤出、`Enter` 粘贴、`Esc` 关闭（其余快捷键均为可选加速，不再强迫记忆）。
+- 所有新增能力均提供**可见的界面按钮或右键上下文菜单**入口：
+  1. **顶部栏**：`历史 / 片段` 分段切换（v0.4 启用片段库）+ 搜索框 + 右侧「定位模式下拉」与「📌 固定窗口」按钮。
+  2. **第二行可视化筛选条**：类型胶囊（全部 / 文本 / 图片(OCR) / 文件 / ★ 置顶）+ 下拉菜单（时间范围 / 来源应用 / 标签），点击直接筛选，仍兼容搜索框手打语法。
+  3. **列表右键菜单 + 行末 `⋯` 按钮**：原样粘贴 / 粘贴为纯文本 / 仅复制 / 复制 OCR 文字 / 就地编辑 / 设置别名与可选热键 / 管理标签 / 置顶 / 存为片段 / 删除。
+  4. **预览区底部常驻操作按钮条**：主按钮「粘贴 ▾」（下拉展开纯文本粘贴/仅复制）+ 次级按钮（编辑 / 别名 / 置顶 / 存为片段 / ⋯），图片另在预览区提供离线 OCR 文本卡片与「复制识别文字」按钮。
+
+### 7.2 视觉样式规范（方案 A+：原生液态毛玻璃 + 轻底描边按钮）
+- **面板容器**：尺寸扩展至 `820 × 520pt`，`NSVisualEffectView(.hudWindow)` + `14pt` 连续圆角 + `1px` 内亮描边（暗 `white 14%` / 亮 `black 12%`），保留 0.12s 淡入淡出。
+- **按钮体系（方案 B 风格）**：主按钮使用品牌蓝实心胶囊；所有次级/工具/筛选按钮统一使用**轻盈底色 + `1px` 细描边 + 悬停提亮**（暗 `white 6.5%` 底 / `white 12%` 描边，亮 `white 78%` 底 / `black 12%` 描边），边界清晰可点。
+- **列表与选中态**：行高 `46pt`（双行结构：标题/摘要 + 来源/元信息/标签点），选中态采用柔和半透品牌蓝底（`accent 18%`）+ `1px` 强调描边；置顶星标暖琥珀，标签使用 `6pt` 彩色圆点；全部图标使用原生 SF Symbols，自动适配系统浅色/深色主题。
+
+### 7.3 数据库 v3 迁移（一次性扩展底座，避免反复重建百万级 FTS5 索引）
+- `clips` 表新增列：
+  - `title TEXT`（自定义别名/备注）
+  - `ocr_text TEXT`（图片离线 OCR 识别文字，与 `text_content` 隔离，不影响原图写回剪贴板）
+  - `ocr_status INTEGER NOT NULL DEFAULT 0`（`0=待识别 / 1=已完成 / 2=无文字或失败`）
+  - `pin_shortcut TEXT`（置顶条目可选单键热键，部分唯一索引 `WHERE pin_shortcut IS NOT NULL`）
+- `clips_fts` 升级为 3 列 External Content FTS5（`title, text_content, ocr_text`，`tokenize='trigram case_sensitive 0'`），`AFTER UPDATE OF title, text_content, ocr_text` 触发器增量同步；`clips_cjk_fts` 同步索引三列合并后的 CJK 二元组。
+- 新增 `tags(id, name UNIQUE, color, icon, sort_order, created_at)` 与 `clip_tags(tag_id, clip_id, PRIMARY KEY(tag_id, clip_id))` + 反向索引 `(clip_id, tag_id)`（`ON DELETE CASCADE`）。
+- 新增独立静态模板表 `snippets(id, title, content, keyword UNIQUE, folder, shortcut, use_count, created_at, updated_at)`，完全不受历史清理与清空影响。
+
+### 7.4 分版本交付范围
+- **v0.2.0（当前迭代）**：
+  1. 数据库 `v3` 迁移与 `ClipItem` / `ClipListItem` 模型扩展；
+  2. 时间范围过滤（`time:today|yesterday|7d|30d`、`after:YYYY-MM-DD`、`before:YYYY-MM-DD`）与来源应用列表查询；
+  3. macOS 原生 `Vision` 后台离线 OCR（`VisionOCRService` + 串行低优先级 `OCRWorker`，新图片自动识别 + 历史图片惰性补扫 + 预览区 OCR 文本卡片一键复制 + 设置页 OCR 开关）；
+  4. 弹窗定位模式（屏幕居中 / 跟随鼠标 / 跟随输入光标 Caret 自动降级）与固定窗口模式（Pin Window）；
+  5. 方案 A+ 界面升级（`820×520`、顶部定位与固定控制、第二行可视化筛选条、列表右键与行末 `⋯` 菜单、预览底部常驻操作按钮条）。
+- **v0.3.0**：置顶别名与专属单键热键、标签系统 UI（`+ 标签` 气泡与标签管理）、预览区就地编辑（保存 / 保存并粘贴 / OCR 纠错）。
+- **v0.4.0**：常驻文本片段库（`SnippetStore` + 动态占位符引擎 `{date}`/`{time}`/`{uuid}`/`{clipboard}` + 面板「历史/片段」切换 + 「存为片段」+ 设置页片段管理）。

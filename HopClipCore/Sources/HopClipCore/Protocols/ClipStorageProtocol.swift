@@ -52,6 +52,12 @@ public protocol ClipStorageProtocol: Sendable {
 
     /// 以流式分批方式导出全部历史到 JSON 文件（仅含文本与元数据，blob 以相对路径引用，不占全量内存），返回导出条数
     func exportJSON(to fileURL: URL) async throws -> Int
+
+    /// 拉取待离线 OCR 识别的图片条目（按 id 倒序，优先处理最新截图）
+    func fetchPendingOCRImages(limit: Int) async throws -> [ClipItem]
+
+    /// 写入图片离线 OCR 结果并同步更新 FTS5 与 CJK 二元索引
+    func updateOCRResult(id: Int64, ocrText: String?, status: OCRStatus) async throws -> ClipItem?
 }
 
 public extension ClipStorageProtocol {

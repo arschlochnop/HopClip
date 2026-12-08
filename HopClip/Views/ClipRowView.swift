@@ -5,8 +5,8 @@ import AppKit
 import HopClipCore
 import SwiftUI
 
-/// 历史列表单行条目视图
-struct ClipRowView: View {
+/// 历史列表单行条目视图（遵守 Equatable，选中切换时仅重绘发生变化的 2 行而非整页 50 行）
+struct ClipRowView: View, Equatable {
     let item: ClipListItem
     let rowIndex: Int
     let isSelected: Bool
@@ -14,6 +14,13 @@ struct ClipRowView: View {
     let thumbnailCache: ThumbnailImageCache
 
     @State private var thumbnailImage: NSImage?
+
+    static func == (lhs: ClipRowView, rhs: ClipRowView) -> Bool {
+        lhs.item == rhs.item
+            && lhs.rowIndex == rhs.rowIndex
+            && lhs.isSelected == rhs.isSelected
+            && lhs.highlightKeywords == rhs.highlightKeywords
+    }
 
     var body: some View {
         HStack(spacing: 8) {

@@ -40,7 +40,7 @@ struct HistoryPanelView: View {
 
                 Divider()
 
-                PreviewPaneView(viewModel: viewModel)
+                PreviewPaneView(previewStore: viewModel.previewStore)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

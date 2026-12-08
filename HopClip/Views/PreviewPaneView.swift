@@ -1,5 +1,5 @@
 // PreviewPaneView.swift
-// 右侧预览区（SPEC 4.5）：等宽 12pt 文本（前 2 万字符截断提示）/ 等比居中图片 / 文件完整路径列表 + 底部 28pt 信息栏
+// 右侧预览区（SPEC 4.5）：只订阅独立的 PreviewStore（不触发左侧列表重绘），直接渲染后台预计算好的高亮文本与下采样图片
 
 import AppKit
 import HopClipCore
@@ -7,14 +7,14 @@ import SwiftUI
 
 /// 右侧详情预览区视图
 struct PreviewPaneView: View {
-    @ObservedObject var viewModel: PanelViewModel
+    @ObservedObject var previewStore: PreviewStore
 
     var body: some View {
         VStack(spacing: 0) {
             contentArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let detail = viewModel.selectedDetail {
+            if let detail = previewStore.snapshot?.detail {
                 Divider()
                 MetadataFooterBar(detail: detail)
             }
@@ -23,16 +23,16 @@ struct PreviewPaneView: View {
 
     @ViewBuilder
     private var contentArea: some View {
-        if let detail = viewModel.selectedDetail {
-            switch detail.type {
+        if let snapshot = previewStore.snapshot {
+            switch snapshot.detail.type {
             case .text, .richText:
-                textPreview(detail: detail)
+                textPreview(snapshot: snapshot)
             case .image:
-                imagePreview
+                imagePreview(snapshot: snapshot)
             case .file:
-                filePreview
+                filePreview(snapshot: snapshot)
             }
-        } else if viewModel.isLoadingPreview {
+        } else if previewStore.isLoading {
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -46,9 +46,9 @@ struct PreviewPaneView: View {
 
     // MARK: - 文本预览（12pt 等宽，保留换行缩进，超 2 万字符提示已截断）
 
-    private func textPreview(detail: ClipItem) -> some View {
+    private func textPreview(snapshot: PreviewSnapshot) -> some View {
         VStack(spacing: 0) {
-            if viewModel.isPreviewTruncated {
+            if snapshot.isTextTruncated {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
                         .font(.system(size: 11))
@@ -65,8 +65,9 @@ struct PreviewPaneView: View {
             }
 
             ScrollView([.vertical]) {
-                Text(highlightedPreviewText)
+                Text(snapshot.attributedText ?? AttributedString(""))
                     .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .padding(14)
@@ -74,32 +75,11 @@ struct PreviewPaneView: View {
         }
     }
 
-    /// 预览区文本高亮（仅对当前已截断的 <=20,000 字符渲染切片计算）
-    private var highlightedPreviewText: AttributedString {
-        let raw = viewModel.previewText ?? ""
-        var attributed = AttributedString(raw)
-        attributed.foregroundColor = .primary
-
-        let keywords = viewModel.activeQuery.keywords
-        guard !keywords.isEmpty, !raw.isEmpty else {
-            return attributed
-        }
-
-        let ranges = HighlightRangeFinder.findRanges(in: raw, keywords: keywords)
-        for range in ranges {
-            if let attrRange = Range(range, in: attributed) {
-                attributed[attrRange].font = .system(size: 12, weight: .bold, design: .monospaced)
-                attributed[attrRange].foregroundColor = .accentColor
-            }
-        }
-        return attributed
-    }
-
     // MARK: - 图片预览（等比缩放居中显示）
 
-    private var imagePreview: some View {
+    private func imagePreview(snapshot: PreviewSnapshot) -> some View {
         Group {
-            if let image = viewModel.previewImage {
+            if let image = snapshot.image {
                 GeometryReader { geo in
                     Image(nsImage: image)
                         .resizable()
@@ -110,9 +90,6 @@ struct PreviewPaneView: View {
                         )
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
                 }
-            } else if viewModel.isLoadingPreview {
-                ProgressView()
-                    .controlSize(.small)
             } else {
                 Text("图片文件不可用")
                     .font(.system(size: 13))
@@ -124,10 +101,10 @@ struct PreviewPaneView: View {
 
     // MARK: - 文件预览（图标 + 完整路径列表，原文件不存在时明确提示）
 
-    private var filePreview: some View {
+    private func filePreview(snapshot: PreviewSnapshot) -> some View {
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 10) {
-                ForEach(viewModel.previewFileEntries) { entry in
+                ForEach(snapshot.fileEntries) { entry in
                     HStack(alignment: .top, spacing: 10) {
                         Image(nsImage: fileIcon(for: entry))
                             .resizable()
@@ -202,15 +179,12 @@ private struct MetadataFooterBar: View {
     private var metadataSummary: String {
         var parts: [String] = []
 
-        // 1. 来源应用
         let appName = detail.sourceAppName ?? detail.sourceBundleID ?? "未知应用"
         parts.append(appName)
 
-        // 2. 复制时间
         let date = Date(timeIntervalSince1970: detail.lastUsedAt)
         parts.append(Self.dateFormatter.string(from: date))
 
-        // 3. 字符数 / 尺寸 / 文件数
         switch detail.type {
         case .text:
             let chars = detail.charCount ?? detail.textContent?.count ?? 0
@@ -232,7 +206,6 @@ private struct MetadataFooterBar: View {
             parts.append("\(count) 个文件")
         }
 
-        // 4. 使用次数
         parts.append("使用 \(detail.useCount) 次")
 
         return parts.joined(separator: " · ")

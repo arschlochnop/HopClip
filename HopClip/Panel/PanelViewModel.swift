@@ -1,12 +1,13 @@
 // PanelViewModel.swift
-// 历史面板状态管理：80ms 防抖、SearchService 全量搜索 + Keyset 分页（每页 50 条）、选中项按需预览、快捷键操作与隐藏时内存释放
+// 历史面板状态管理：80ms 防抖、SearchService 全量搜索 + Keyset 分页、独立 PreviewStore 避免列表重绘、预览 LRU 缓存与后台图像下采样
 
 import AppKit
 import Foundation
 import HopClipCore
+import ImageIO
 
 /// 预览区展示的单条文件路径及其磁盘存在状态
-struct PreviewFileEntry: Identifiable, Equatable {
+struct PreviewFileEntry: Identifiable, Equatable, Sendable {
     let id: String
     let path: String
     let fileName: String
@@ -20,6 +21,38 @@ struct PreviewFileEntry: Identifiable, Equatable {
     }
 }
 
+/// 预览区聚合状态（一次性原子赋值，避免多次 objectWillChange 触发重绘）
+struct PreviewSnapshot {
+    let detail: ClipItem
+    let attributedText: AttributedString?
+    let isTextTruncated: Bool
+    let image: NSImage?
+    let fileEntries: [PreviewFileEntry]
+}
+
+/// 独立预览状态容器：只驱动 PreviewPaneView，加载完成时绝不触发左侧 ClipListView 与顶部 SearchBarView 重绘
+@MainActor
+final class PreviewStore: ObservableObject {
+    @Published private(set) var snapshot: PreviewSnapshot?
+    @Published private(set) var isLoading: Bool = false
+
+    func setLoading(_ loading: Bool) {
+        if isLoading != loading {
+            isLoading = loading
+        }
+    }
+
+    func update(snapshot: PreviewSnapshot?) {
+        self.snapshot = snapshot
+        self.isLoading = false
+    }
+
+    func clear() {
+        self.snapshot = nil
+        self.isLoading = false
+    }
+}
+
 /// 历史面板的核心视图模型
 @MainActor
 final class PanelViewModel: ObservableObject {
@@ -29,6 +62,8 @@ final class PanelViewModel: ObservableObject {
     static let searchDebounceNanoseconds: UInt64 = 80_000_000
     /// 右侧预览区文本最大渲染字符数（SPEC 4.5：前 2 万字符）
     static let maxPreviewCharacters: Int = 20_000
+    /// 右侧预览图片下采样最大边长（覆盖 2x Retina 440×400 预览区，防止 4K/5K 原图主线程卡顿）
+    static let maxPreviewImagePixelSize: Int = 1_200
     /// 计数展示阈值（SPEC 3.4：超过 10,000 显示 "10,000+"）
     static let countDisplayCap: Int = 10_000
 
@@ -38,6 +73,9 @@ final class PanelViewModel: ObservableObject {
     private let searchService: any SearchServiceProtocol
     private let pasteService: any PasteServiceProtocol
     let thumbnailCache: ThumbnailImageCache
+    /// 独立预览状态，避免右侧预览刷新波及左侧列表
+    let previewStore = PreviewStore()
+
     var onDismissRequested: (() -> Void)?
     /// 粘贴前等待面板完全关闭并归还键盘焦点的异步回调
     var onDismissAndAwaitHidden: (() async -> Void)?
@@ -56,19 +94,15 @@ final class PanelViewModel: ObservableObject {
     @Published private(set) var activeQuery: SearchQuery = SearchQuery(rawText: "")
     @Published private(set) var items: [ClipListItem] = []
     @Published private(set) var selectedID: Int64?
-    @Published private(set) var selectedDetail: ClipItem?
-    @Published private(set) var previewText: String?
-    @Published private(set) var isPreviewTruncated: Bool = false
-    @Published private(set) var previewImage: NSImage?
-    @Published private(set) var previewFileEntries: [PreviewFileEntry] = []
-    @Published private(set) var isLoadingPreview: Bool = false
+    /// 仅在键盘 ↑/↓ 移动选中项时递增，避免鼠标点击可见行触发 ScrollView 跳动
+    @Published private(set) var keyboardScrollTrigger: UInt64 = 0
 
     @Published private(set) var hasMore: Bool = false
     @Published private(set) var isLoadingPage: Bool = false
     @Published private(set) var totalCountText: String = ""
     @Published private(set) var emptyStateMessage: String = "暂无剪贴板历史"
 
-    // MARK: - 内部任务与分页状态
+    // MARK: - 内部任务、分页状态与轻量预览缓存
 
     private var nextCursor: KeysetCursor?
     private var searchDebounceTask: Task<Void, Never>?
@@ -76,6 +110,11 @@ final class PanelViewModel: ObservableObject {
     private var previewTask: Task<Void, Never>?
     private var countTask: Task<Void, Never>?
     private var isPanelVisible: Bool = false
+
+    /// 面板打开期间缓存最近访问的 24 条预览快照（面板关闭时立即清空释放内存）
+    private var previewMemoryCache: [Int64: PreviewSnapshot] = [:]
+    private var previewCacheOrder: [Int64] = []
+    private let maxPreviewCacheCount = 24
 
     init(
         storage: any ClipStorageProtocol,
@@ -95,6 +134,7 @@ final class PanelViewModel: ObservableObject {
     func onPanelWillShow() {
         isPanelVisible = true
         searchDebounceTask?.cancel()
+        clearPreviewCache()
         if !searchText.isEmpty {
             searchText = ""
         }
@@ -114,7 +154,9 @@ final class PanelViewModel: ObservableObject {
         nextCursor = nil
         hasMore = false
         isLoadingPage = false
-        clearPreviewState()
+        selectedID = nil
+        clearPreviewCache()
+        previewStore.clear()
     }
 
     // MARK: - 搜索与分页加载（统一走 SearchService，支持全量分页与异步封顶计数）
@@ -141,6 +183,10 @@ final class PanelViewModel: ObservableObject {
         countTask?.cancel()
 
         let parsedQuery = searchService.parseQuery(rawQuery)
+        if activeQuery.keywords != parsedQuery.keywords {
+            // 高亮关键词变更时失效文本预览缓存
+            clearPreviewCache()
+        }
         activeQuery = parsedQuery
         nextCursor = nil
         hasMore = false
@@ -222,11 +268,14 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    // MARK: - 选中与预览按需加载
+    // MARK: - 选中与预览按需加载（0ms 缓存命中 + 后台预处理）
 
-    func select(id: Int64?) {
+    func select(id: Int64?, fromKeyboard: Bool = false) {
         guard selectedID != id else { return }
         selectedID = id
+        if fromKeyboard {
+            keyboardScrollTrigger &+= 1
+        }
         loadPreview(for: id)
     }
 
@@ -242,9 +291,8 @@ final class PanelViewModel: ObservableObject {
 
         let targetIndex = max(0, min(items.count - 1, currentIndex + delta))
         let targetItem = items[targetIndex]
-        select(id: targetItem.id)
+        select(id: targetItem.id, fromKeyboard: true)
 
-        // 方向键接近尾部时自动续载下一页
         if delta > 0 && targetIndex >= max(0, items.count - 10) {
             loadNextPageIfNeeded(currentItem: targetItem)
         }
@@ -258,70 +306,84 @@ final class PanelViewModel: ObservableObject {
             selectedID = first.id
             loadPreview(for: first.id)
         } else {
-            clearPreviewState()
+            selectedID = nil
+            previewStore.clear()
         }
     }
 
-    private func clearPreviewState() {
-        selectedID = nil
-        selectedDetail = nil
-        previewText = nil
-        isPreviewTruncated = false
-        previewImage = nil
-        previewFileEntries = []
-        isLoadingPreview = false
+    private func clearPreviewCache() {
+        previewMemoryCache.removeAll()
+        previewCacheOrder.removeAll()
+    }
+
+    private func storePreviewInCache(_ snapshot: PreviewSnapshot, for id: Int64) {
+        previewMemoryCache[id] = snapshot
+        previewCacheOrder.removeAll { $0 == id }
+        previewCacheOrder.append(id)
+        while previewCacheOrder.count > maxPreviewCacheCount {
+            let evicted = previewCacheOrder.removeFirst()
+            previewMemoryCache.removeValue(forKey: evicted)
+        }
     }
 
     private func loadPreview(for id: Int64?) {
         previewTask?.cancel()
 
         guard let id else {
-            clearPreviewState()
+            previewStore.clear()
             return
         }
 
-        isLoadingPreview = true
+        // 命中热缓存时 0ms 同步切换（来回点选丝滑无闪烁）
+        if let cached = previewMemoryCache[id] {
+            previewStore.update(snapshot: cached)
+            return
+        }
+
+        let keywords = activeQuery.keywords
+        let storage = self.storage
+
         previewTask = Task { [weak self] in
             guard let self else { return }
             do {
-                guard let detail = try await self.storage.fetchItem(id: id) else {
+                guard let detail = try await storage.fetchItem(id: id) else {
                     guard !Task.isCancelled else { return }
-                    self.clearPreviewState()
+                    self.previewStore.clear()
                     return
                 }
                 guard !Task.isCancelled else { return }
 
+                let snapshot: PreviewSnapshot
                 switch detail.type {
                 case .text, .richText:
-                    let storedText = detail.textContent ?? ""
-                    let exceededPreviewLimit = storedText.count > Self.maxPreviewCharacters
-                    let rendered = exceededPreviewLimit
-                        ? String(storedText.prefix(Self.maxPreviewCharacters))
-                        : storedText
-                    let truncated = detail.isTextTruncatedInDatabase || exceededPreviewLimit
-
-                    self.selectedDetail = detail
-                    self.previewText = rendered
-                    self.isPreviewTruncated = truncated
-                    self.previewImage = nil
-                    self.previewFileEntries = []
-                    self.isLoadingPreview = false
+                    // 在后台线程完成截断与高亮 AttributedString 构造，彻底释放主线程
+                    let (attributed, truncated) = await Task.detached(priority: .userInitiated) {
+                        Self.buildPreviewText(for: detail, keywords: keywords)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    snapshot = PreviewSnapshot(
+                        detail: detail,
+                        attributedText: attributed,
+                        isTextTruncated: truncated,
+                        image: nil,
+                        fileEntries: []
+                    )
 
                 case .image:
-                    let imageData = try await self.storage.loadBlobData(for: detail)
+                    let imageData = try await storage.loadBlobData(for: detail)
                     guard !Task.isCancelled else { return }
                     let decodedImage: NSImage? = await Task.detached(priority: .userInitiated) {
                         guard let imageData else { return nil }
-                        return NSImage(data: imageData)
+                        return Self.decodeDownsampledPreviewImage(from: imageData)
                     }.value
                     guard !Task.isCancelled else { return }
-
-                    self.selectedDetail = detail
-                    self.previewText = nil
-                    self.isPreviewTruncated = false
-                    self.previewImage = decodedImage
-                    self.previewFileEntries = []
-                    self.isLoadingPreview = false
+                    snapshot = PreviewSnapshot(
+                        detail: detail,
+                        attributedText: nil,
+                        isTextTruncated: false,
+                        image: decodedImage,
+                        fileEntries: []
+                    )
 
                 case .file:
                     let rawPaths = (detail.textContent ?? "")
@@ -334,37 +396,77 @@ final class PanelViewModel: ObservableObject {
                         }
                     }.value
                     guard !Task.isCancelled else { return }
-
-                    self.selectedDetail = detail
-                    self.previewText = nil
-                    self.isPreviewTruncated = false
-                    self.previewImage = nil
-                    self.previewFileEntries = entries
-                    self.isLoadingPreview = false
+                    snapshot = PreviewSnapshot(
+                        detail: detail,
+                        attributedText: nil,
+                        isTextTruncated: false,
+                        image: nil,
+                        fileEntries: entries
+                    )
                 }
+
+                guard !Task.isCancelled, self.selectedID == id else { return }
+                self.storePreviewInCache(snapshot, for: id)
+                self.previewStore.update(snapshot: snapshot)
             } catch {
                 guard !Task.isCancelled else { return }
-                self.isLoadingPreview = false
+                self.previewStore.setLoading(false)
             }
         }
     }
 
+    private nonisolated static func buildPreviewText(
+        for detail: ClipItem,
+        keywords: [String]
+    ) -> (AttributedString, Bool) {
+        let storedText = detail.textContent ?? ""
+        let exceededLimit = storedText.count > maxPreviewCharacters
+        let raw = exceededLimit ? String(storedText.prefix(maxPreviewCharacters)) : storedText
+        let truncated = detail.isTextTruncatedInDatabase || exceededLimit
+
+        var attributed = AttributedString(raw)
+        if !keywords.isEmpty && !raw.isEmpty {
+            let ranges = HighlightRangeFinder.findRanges(in: raw, keywords: keywords)
+            for range in ranges {
+                if let attrRange = Range(range, in: attributed) {
+                    attributed[attrRange].font = .system(size: 12, weight: .bold, design: .monospaced)
+                    attributed[attrRange].foregroundColor = .accentColor
+                }
+            }
+        }
+        return (attributed, truncated)
+    }
+
+    /// 使用 ImageIO 后台预解码并下采样至预览区适配分辨率，避免 4K/5K 原图在主线程卡顿
+    private nonisolated static func decodeDownsampledPreviewImage(from data: Data) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return NSImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPreviewImagePixelSize
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return NSImage(data: data)
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    }
+
     // MARK: - 键盘动作（粘贴、纯文本粘贴、快速粘贴、仅复制、置顶、删除）
 
-    /// Enter / ⇧Enter：写回剪贴板 -> 关闭面板 -> CGEvent 模拟 ⌘V（无权限自动降级）
     func performPrimaryActionOnSelected(asPlainText: Bool) {
         guard let selectedID else { return }
         performPaste(itemID: selectedID, asPlainText: asPlainText)
     }
 
-    /// ⌘1~⌘9：快速粘贴当前结果集的前 9 条（与滚动位置无关）
     func performQuickAction(at index: Int, asPlainText: Bool = false) {
         guard index >= 0, index < min(9, items.count) else { return }
         let targetID = items[index].id
         performPaste(itemID: targetID, asPlainText: asPlainText)
     }
 
-    /// ⌘C：仅复制到剪贴板，不模拟粘贴，写回后关闭面板
     func copySelectedOnly() {
         guard let selectedID else { return }
         Task { [weak self] in
@@ -411,6 +513,7 @@ final class PanelViewModel: ObservableObject {
             return
         }
         let nextPinned = !items[index].isPinned
+        previewMemoryCache.removeValue(forKey: selectedID)
 
         Task { [weak self] in
             guard let self else { return }
@@ -425,6 +528,7 @@ final class PanelViewModel: ObservableObject {
 
     func deleteSelected() {
         guard let selectedID else { return }
+        previewMemoryCache.removeValue(forKey: selectedID)
 
         Task { [weak self] in
             guard let self else { return }
@@ -435,7 +539,8 @@ final class PanelViewModel: ObservableObject {
                 if let currentIdx = self.items.firstIndex(where: { $0.id == selectedID }) {
                     self.items.remove(at: currentIdx)
                     if self.items.isEmpty {
-                        self.clearPreviewState()
+                        self.selectedID = nil
+                        self.previewStore.clear()
                     } else {
                         let nextIdx = min(currentIdx, self.items.count - 1)
                         let nextID = self.items[nextIdx].id

@@ -11,7 +11,12 @@ public enum QueryParser {
     /// - `app:chrome`：来源应用名 / bundle id 大小写不敏感子串过滤
     /// - `type:text|rich|image|file`：内容类型过滤（未识别的 `type:xxx` 如 `type:string` 回退为普通关键词）
     /// - `pinned:` 或 `pinned:true`：仅置顶过滤
-    public static func parse(_ rawText: String) -> SearchQuery {
+    /// - `time:today|yesterday|7d|30d|<N>d`、`after:YYYY-MM-DD`、`before:YYYY-MM-DD`：时间范围过滤
+    public static func parse(
+        _ rawText: String,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> SearchQuery {
         let tokens = rawText
             .split(whereSeparator: { $0.isWhitespace })
             .map(String.init)
@@ -22,6 +27,8 @@ public enum QueryParser {
         var seenApps = Set<String>()
         var typeFilter: ClipTypeFilter?
         var pinnedOnly = false
+        var startTimestamp: TimeInterval?
+        var endTimestamp: TimeInterval?
 
         for token in tokens {
             let lower = token.lowercased()
@@ -63,18 +70,67 @@ public enum QueryParser {
                 // 未识别的值（如搜代码里的 "type:string"）回退当作普通关键词检索
             }
 
-            // 4. 普通正文关键词（按小写去重保序）
+            // 4. time:<today|yesterday|7d|30d|Nd>
+            if lower.hasPrefix("time:") {
+                let value = String(lower.dropFirst(5))
+                if value.isEmpty {
+                    continue
+                }
+                if let range = parseTimeToken(value, now: now, calendar: calendar) {
+                    if let s = range.startTimestamp {
+                        startTimestamp = max(startTimestamp ?? s, s)
+                    }
+                    if let e = range.endTimestamp {
+                        endTimestamp = min(endTimestamp ?? e, e)
+                    }
+                    continue
+                }
+            }
+
+            // 5. after:YYYY-MM-DD（含当日 00:00:00 起）
+            if lower.hasPrefix("after:") {
+                let value = String(lower.dropFirst(6))
+                if value.isEmpty {
+                    continue
+                }
+                if let date = parseISODate(value, calendar: calendar) {
+                    let ts = date.timeIntervalSince1970
+                    startTimestamp = max(startTimestamp ?? ts, ts)
+                    continue
+                }
+            }
+
+            // 6. before:YYYY-MM-DD（含当日，等价于次日 00:00:00 之前）
+            if lower.hasPrefix("before:") {
+                let value = String(lower.dropFirst(7))
+                if value.isEmpty {
+                    continue
+                }
+                if let date = parseISODate(value, calendar: calendar),
+                   let nextDay = calendar.date(byAdding: .day, value: 1, to: date) {
+                    let ts = nextDay.timeIntervalSince1970
+                    endTimestamp = min(endTimestamp ?? ts, ts)
+                    continue
+                }
+            }
+
+            // 7. 普通正文关键词（按小写去重保序）
             if seenKeywords.insert(lower).inserted {
                 keywords.append(token)
             }
         }
+
+        let timeRange: TimeRangeFilter? = (startTimestamp != nil || endTimestamp != nil)
+            ? TimeRangeFilter(startTimestamp: startTimestamp, endTimestamp: endTimestamp)
+            : nil
 
         return SearchQuery(
             rawText: rawText,
             keywords: keywords,
             appFilters: appFilters,
             typeFilter: typeFilter,
-            pinnedOnly: pinnedOnly
+            pinnedOnly: pinnedOnly,
+            timeRange: timeRange
         )
     }
 
@@ -116,5 +172,48 @@ public enum QueryParser {
         default:
             return nil
         }
+    }
+
+    private static func parseTimeToken(
+        _ value: String,
+        now: Date,
+        calendar: Calendar
+    ) -> TimeRangeFilter? {
+        switch value {
+        case "today", "今天":
+            return TimeRangePreset.today.resolvedRange(now: now, calendar: calendar)
+        case "yesterday", "昨天":
+            return TimeRangePreset.yesterday.resolvedRange(now: now, calendar: calendar)
+        case "week", "7d", "7天":
+            return TimeRangePreset.last7Days.resolvedRange(now: now, calendar: calendar)
+        case "month", "30d", "30天":
+            return TimeRangePreset.last30Days.resolvedRange(now: now, calendar: calendar)
+        default:
+            if value.hasSuffix("d"), let days = Int(value.dropLast()), days > 0, days <= 3650 {
+                let start = calendar.date(byAdding: .day, value: -days, to: now)
+                    ?? now.addingTimeInterval(-Double(days) * 86_400)
+                return TimeRangeFilter(startTimestamp: start.timeIntervalSince1970, endTimestamp: nil)
+            }
+            return nil
+        }
+    }
+
+    private static func parseISODate(_ value: String, calendar: Calendar) -> Date? {
+        let parts = value.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]),
+              (1...12).contains(month),
+              (1...31).contains(day) else {
+            return nil
+        }
+        var comps = DateComponents()
+        comps.calendar = calendar
+        comps.timeZone = calendar.timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        return calendar.date(from: comps)
     }
 }

@@ -92,8 +92,30 @@ private struct GeneralSettingsTab: View {
 
     var body: some View {
         Form {
-            Section("快捷键") {
+            Section("快捷键与面板") {
                 KeyboardShortcuts.Recorder("呼出剪贴板历史面板：", name: .toggleHistoryPanel)
+                Picker("面板弹出位置：", selection: $viewModel.panelPositionMode) {
+                    ForEach(PanelPositionMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(viewModel.panelPositionMode.menuDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("面板外观：", selection: $viewModel.panelAppearanceMode) {
+                    ForEach(PanelAppearanceMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Section("图片搜索（离线 OCR）") {
+                Toggle("自动离线识别截图文字并加入全文搜索", isOn: $viewModel.isOfflineOCREnabled)
+                Text("基于 macOS 原生 Vision 引擎在本地后台低优先级识别中英文，不上传任何图片。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("启动") {

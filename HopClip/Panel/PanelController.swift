@@ -42,13 +42,14 @@ final class PanelController {
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.translatesAutoresizingMaskIntoConstraints = false
 
-        // 外层使用 NSVisualEffectView 提供毛玻璃材质与 12pt 圆角（SPEC 4.2）
+        // 外层使用 NSVisualEffectView 提供方案 A+ 液态毛玻璃材质与 14pt 连续圆角（SPEC 7.2）
         let effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: FloatingPanel.panelSize))
         effectView.material = .hudWindow
         effectView.blendingMode = .behindWindow
         effectView.state = .active
         effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 12
+        effectView.layer?.cornerRadius = 14
+        effectView.layer?.cornerCurve = .continuous
         effectView.layer?.masksToBounds = true
 
         effectView.addSubview(hostingView)
@@ -76,10 +77,23 @@ final class PanelController {
             self?.hide()
         }
         viewModel.onDismissAndAwaitHidden = { [weak self] in
-            await self?.hideAndWait()
+            await self?.prepareForPasteIntoFrontmostApp()
+        }
+        viewModel.onWindowPinChanged = { [weak self] pinned in
+            self?.panel.allowsDragging = pinned
+        }
+        viewModel.onPositionModeChanged = { [weak self] mode in
+            guard let self, self.panel.isVisible else { return }
+            self.panel.position(using: mode)
+        }
+        viewModel.onAppearanceModeChanged = { [weak self] mode in
+            self?.panel.applyAppearance(mode)
         }
         viewModel.onPasteFallbackWithoutPermission = { [weak self] in
             self?.fallbackToast.show(message: "已复制到剪贴板（无辅助功能权限，请按 ⌘V 粘贴）")
+        }
+        viewModel.onToastMessage = { [weak self] message in
+            self?.fallbackToast.show(message: message)
         }
 
         registerGlobalShortcut()
@@ -120,8 +134,10 @@ final class PanelController {
     /// 唤出面板：绝不激活 HopClip 应用，确保前台应用保持激活状态与焦点不丢失
     func show() {
         lastShownAt = Date().timeIntervalSince1970
+        panel.applyAppearance(PanelPositionStore.shared.appearanceMode)
+        panel.allowsDragging = viewModel.isWindowPinned
         viewModel.onPanelWillShow()
-        panel.showAnimated()
+        panel.showAnimated(mode: viewModel.positionMode)
         focusSearchField()
         // 首次唤出时 SwiftUI 可能在下一轮布局才创建 NSTextField，延迟一帧兜底聚焦
         DispatchQueue.main.async { [weak self] in
@@ -137,6 +153,19 @@ final class PanelController {
         panel.hideAnimated { [weak self] in
             self?.viewModel.onPanelDidHide()
         }
+    }
+
+    /// 粘贴前准备：非固定态关闭面板并归还焦点；固定窗口态保持面板可见但将焦点归还给前台应用
+    func prepareForPasteIntoFrontmostApp() async {
+        if viewModel.isWindowPinned {
+            if let frontmost = NSWorkspace.shared.frontmostApplication,
+               frontmost.bundleIdentifier != Bundle.main.bundleIdentifier {
+                frontmost.activate(options: [])
+            }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            return
+        }
+        await hideAndWait()
     }
 
     /// 隐藏面板并挂起直到 orderOut(nil) 完成（确保键盘焦点已完整归还给原前台应用再发 CGEvent ⌘V）
@@ -168,10 +197,10 @@ final class PanelController {
             return self.handleKeyDown(event)
         }
 
-        // 2. 全局鼠标点击监听：点击面板外部任意位置（桌面 / 其他 App / 菜单栏）即关闭面板
+        // 2. 全局鼠标点击监听：非固定模式下点击面板外部任意位置即关闭面板
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.panel.isVisible else { return }
+                guard let self, self.panel.isVisible, !self.viewModel.isWindowPinned else { return }
                 let clickPoint = NSEvent.mouseLocation
                 if !self.panel.frame.contains(clickPoint) {
                     self.hide()
@@ -179,15 +208,19 @@ final class PanelController {
             }
         }
 
-        // 3. 面板失去 key 窗口状态（如通过 Command+Tab 切换应用）时关闭（避开刚唤出 200ms 内的瞬态过渡）
+        // 3. 面板失去 key 窗口状态（如 Command+Tab 切换应用）时关闭（固定窗口态跳过，且避开菜单弹窗或刚唤出 200ms 内的瞬态过渡）
         resignKeyObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification,
             object: panel,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.panel.isVisible else { return }
+                guard let self, self.panel.isVisible, !self.viewModel.isWindowPinned else { return }
                 if Date().timeIntervalSince1970 - self.lastShownAt < 0.2 {
+                    return
+                }
+                // 若正在打开面板内部 NSMenu / Popover 菜单，不要误关面板
+                if self.panel.attachedSheet != nil || !(self.panel.childWindows?.isEmpty ?? true) {
                     return
                 }
                 self.hide()

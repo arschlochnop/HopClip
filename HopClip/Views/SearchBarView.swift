@@ -1,38 +1,111 @@
 // SearchBarView.swift
-// 顶部搜索框：高 52pt，22pt 无边框 NSTextField（兼容 non-activating panel 与中文 IME），右侧小字显示异步结果总数
+// 顶部工具栏（方案 A+）：左侧搜索输入框（方案 B 轻底细描边槽）+ 右侧定位模式原生下拉按钮与固定窗口开关
 
 import AppKit
 import SwiftUI
 
-/// 面板顶部搜索栏（SPEC 4.3）
+/// 面板顶部搜索与窗口控制栏
 struct SearchBarView: View {
-    @Binding var text: String
-    let totalCountText: String
+    @ObservedObject var viewModel: PanelViewModel
     let onTextFieldReady: (NSTextField) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 18, weight: .regular))
-                .foregroundStyle(.secondary)
-
-            PanelSearchTextField(
-                text: $text,
-                placeholder: "搜索剪贴板历史…",
-                onReady: onTextFieldReady
-            )
-            .frame(maxWidth: .infinity)
-
-            if !totalCountText.isEmpty {
-                Text(totalCountText)
-                    .font(.system(size: 12))
+            // 搜索输入槽（方案 A+ 轻底细描边）
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .fixedSize()
+
+                PanelSearchTextField(
+                    text: $viewModel.searchText,
+                    placeholder: "搜索文本、截图 OCR 文字…",
+                    onReady: onTextFieldReady
+                )
+                .frame(maxWidth: .infinity)
+
+                if !viewModel.searchText.isEmpty {
+                    Button {
+                        viewModel.searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清空搜索")
+                }
+
+                if !viewModel.totalCountText.isEmpty {
+                    Text(viewModel.totalCountText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
             }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(HopClipSurface.cardFill(for: colorScheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(HopClipSurface.softBorder(for: colorScheme), lineWidth: 1)
+            )
+
+            // 弹窗定位模式按钮（方案 B 轻底细描边 + 原生 NSMenu）
+            HopClipNativeMenuButton(
+                entries: {
+                    PanelPositionMode.allCases.map { mode in
+                        NativeMenuEntry(
+                            title: mode.displayName,
+                            symbolName: mode.symbolName,
+                            isChecked: viewModel.positionMode == mode
+                        ) {
+                            viewModel.setPositionMode(mode)
+                        }
+                    }
+                },
+                placement: .below,
+                horizontalPadding: 10,
+                verticalPadding: 6
+            ) {
+                HStack(spacing: 5) {
+                    Image(systemName: viewModel.positionMode.symbolName)
+                        .font(.system(size: 11))
+                    Text(viewModel.positionMode.displayName)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .opacity(0.7)
+                }
+            }
+            .fixedSize()
+            .help("设置面板弹出位置（居中 / 跟随鼠标 / 跟随输入光标）")
+
+            // 固定窗口模式开关（固定后失焦或粘贴不关闭，且可拖动位置）
+            Button {
+                viewModel.toggleWindowPinned()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: viewModel.isWindowPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 11))
+                    Text(viewModel.isWindowPinned ? "已固定" : "固定")
+                }
+            }
+            .buttonStyle(HopClipSoftButtonStyle(
+                isActive: viewModel.isWindowPinned,
+                horizontalPadding: 10,
+                verticalPadding: 6
+            ))
+            .fixedSize()
+            .help(viewModel.isWindowPinned ? "已固定窗口：点击外部或粘贴不关闭（可拖动窗口）" : "固定窗口：保持浮置不自动关闭，方便连续粘贴")
         }
-        .padding(.horizontal, 16)
-        .frame(height: 52)
+        .padding(.horizontal, 14)
+        .frame(height: 50)
     }
 }
 
@@ -52,7 +125,7 @@ private struct PanelSearchTextField: NSViewRepresentable {
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = NSFont.systemFont(ofSize: 22, weight: .regular)
+        field.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
         field.textColor = .labelColor
         field.placeholderString = placeholder
         field.lineBreakMode = .byTruncatingHead

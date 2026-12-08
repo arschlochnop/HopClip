@@ -17,6 +17,7 @@ public enum DatabaseMigrations {
 
         registerV1(in: &migrator)
         registerV2(in: &migrator)
+        registerV3(in: &migrator)
         return migrator
     }
 
@@ -160,6 +161,118 @@ public enum DatabaseMigrations {
                     try insertStmt.execute(arguments: [id, tokens])
                 }
             }
+        }
+    }
+
+    /// v3：一次性扩展底座——为 clips 增加别名/OCR/专属热键列、升级 3 列 External Content FTS5、
+    /// 并创建 tags / clip_tags / snippets 表，避免后续版本反复重建百万级 FTS5 索引
+    private static func registerV3(in migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v3_ocr_metadata_tags_snippets") { db in
+            // 1. 扩展 clips 主表列
+            try db.execute(sql: "ALTER TABLE clips ADD COLUMN title TEXT;")
+            try db.execute(sql: "ALTER TABLE clips ADD COLUMN ocr_text TEXT;")
+            try db.execute(sql: "ALTER TABLE clips ADD COLUMN ocr_status INTEGER NOT NULL DEFAULT 0;")
+            try db.execute(sql: "ALTER TABLE clips ADD COLUMN pin_shortcut TEXT;")
+
+            // 置顶单键热键部分唯一索引（仅非空值约束唯一）
+            try db.execute(sql: """
+                CREATE UNIQUE INDEX idx_clips_pin_shortcut
+                    ON clips (pin_shortcut)
+                    WHERE pin_shortcut IS NOT NULL;
+                """)
+
+            // 加速后台 OCR 队列拉取待识别图片（部分索引，百万条下零扫描开销）
+            try db.execute(sql: """
+                CREATE INDEX idx_clips_pending_ocr
+                    ON clips (id DESC)
+                    WHERE type = 'image' AND ocr_status = 0;
+                """)
+
+            // 2. 升级 clips_fts 为 3 列 External Content FTS5（title / text_content / ocr_text）
+            try db.execute(sql: "DROP TRIGGER IF EXISTS clips_ai;")
+            try db.execute(sql: "DROP TRIGGER IF EXISTS clips_ad;")
+            try db.execute(sql: "DROP TRIGGER IF EXISTS clips_au;")
+            try db.execute(sql: "DROP TABLE IF EXISTS clips_fts;")
+
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE clips_fts USING fts5(
+                    title,
+                    text_content,
+                    ocr_text,
+                    content='clips',
+                    content_rowid='id',
+                    tokenize='trigram case_sensitive 0'
+                );
+                """)
+
+            // 从现有 clips 表原子重建 FTS5 倒排索引
+            try db.execute(sql: "INSERT INTO clips_fts(clips_fts) VALUES('rebuild');")
+
+            // 重新创建 3 列同步触发器（限定 OF title, text_content, ocr_text，避免高频更新 last_used_at 触发重写）
+            try db.execute(sql: """
+                CREATE TRIGGER clips_ai AFTER INSERT ON clips
+                BEGIN
+                    INSERT INTO clips_fts(rowid, title, text_content, ocr_text)
+                    VALUES (NEW.id, NEW.title, NEW.text_content, NEW.ocr_text);
+                END;
+                """)
+
+            try db.execute(sql: """
+                CREATE TRIGGER clips_ad AFTER DELETE ON clips
+                BEGIN
+                    INSERT INTO clips_fts(clips_fts, rowid, title, text_content, ocr_text)
+                    VALUES ('delete', OLD.id, OLD.title, OLD.text_content, OLD.ocr_text);
+                END;
+                """)
+
+            try db.execute(sql: """
+                CREATE TRIGGER clips_au AFTER UPDATE OF title, text_content, ocr_text ON clips
+                BEGIN
+                    INSERT INTO clips_fts(clips_fts, rowid, title, text_content, ocr_text)
+                    VALUES ('delete', OLD.id, OLD.title, OLD.text_content, OLD.ocr_text);
+                    INSERT INTO clips_fts(rowid, title, text_content, ocr_text)
+                    VALUES (NEW.id, NEW.title, NEW.text_content, NEW.ocr_text);
+                END;
+                """)
+
+            // 3. 创建分组/标签多对多表（供 v0.3.0 使用）
+            try db.execute(sql: """
+                CREATE TABLE tags (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name       TEXT NOT NULL UNIQUE,
+                    color      TEXT NOT NULL DEFAULT '#3B82F6',
+                    icon       TEXT,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                """)
+
+            try db.execute(sql: """
+                CREATE TABLE clip_tags (
+                    tag_id  INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                    clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+                    PRIMARY KEY (tag_id, clip_id)
+                );
+                """)
+
+            try db.execute(sql: """
+                CREATE INDEX idx_clip_tags_clip ON clip_tags (clip_id, tag_id);
+                """)
+
+            // 4. 创建独立常驻文本片段表（供 v0.4.0 使用，完全独立于历史清理策略）
+            try db.execute(sql: """
+                CREATE TABLE snippets (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title      TEXT NOT NULL,
+                    content    TEXT NOT NULL,
+                    keyword    TEXT UNIQUE,
+                    folder     TEXT NOT NULL DEFAULT '默认',
+                    shortcut   TEXT,
+                    use_count  INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                """)
         }
     }
 }

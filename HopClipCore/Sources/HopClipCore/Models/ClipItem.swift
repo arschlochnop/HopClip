@@ -40,6 +40,14 @@ public struct ClipItem: Codable, Equatable, Sendable, Identifiable {
     public var imageWidth: Int?
     /// 图片像素高度（仅 image 使用）
     public var imageHeight: Int?
+    /// 自定义别名 / 备注（v3 新增，可参与全文检索）
+    public var title: String?
+    /// 图片离线 OCR 提取的文字（v3 新增，与 textContent 隔离，不影响原图粘贴）
+    public var ocrText: String?
+    /// 图片 OCR 处理状态（v3 新增）
+    public var ocrStatus: OCRStatus
+    /// 置顶条目可选单键热键（v3 新增，单字符，局部唯一）
+    public var pinShortcut: String?
 
     public init(
         id: Int64,
@@ -59,7 +67,11 @@ public struct ClipItem: Codable, Equatable, Sendable, Identifiable {
         richFormat: RichTextFormat?,
         thumbnailPath: String?,
         imageWidth: Int?,
-        imageHeight: Int?
+        imageHeight: Int?,
+        title: String? = nil,
+        ocrText: String? = nil,
+        ocrStatus: OCRStatus = .pending,
+        pinShortcut: String? = nil
     ) {
         self.id = id
         self.type = type
@@ -79,6 +91,10 @@ public struct ClipItem: Codable, Equatable, Sendable, Identifiable {
         self.thumbnailPath = thumbnailPath
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
+        self.title = title
+        self.ocrText = ocrText
+        self.ocrStatus = ocrStatus
+        self.pinShortcut = pinShortcut
     }
 
     /// 文本是否因为超过 1MB 而在数据库中被截断（完整原文位于 blob）
@@ -114,6 +130,10 @@ extension ClipItem: FetchableRecord, TableRecord {
         public static let thumbnailPath = Column("thumbnail_path")
         public static let imageWidth = Column("image_width")
         public static let imageHeight = Column("image_height")
+        public static let title = Column("title")
+        public static let ocrText = Column("ocr_text")
+        public static let ocrStatus = Column("ocr_status")
+        public static let pinShortcut = Column("pin_shortcut")
     }
 
     enum CodingKeys: String, CodingKey {
@@ -135,5 +155,9 @@ extension ClipItem: FetchableRecord, TableRecord {
         case thumbnailPath = "thumbnail_path"
         case imageWidth = "image_width"
         case imageHeight = "image_height"
+        case title
+        case ocrText = "ocr_text"
+        case ocrStatus = "ocr_status"
+        case pinShortcut = "pin_shortcut"
     }
 }

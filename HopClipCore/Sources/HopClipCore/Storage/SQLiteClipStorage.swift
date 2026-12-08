@@ -143,6 +143,28 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
         }
     }
 
+    public func fetchPreviewItem(id: Int64, maxTextChars: Int) async throws -> ClipItem? {
+        let fetchChars = max(1, maxTextChars) + 1
+        return try await databaseManager.dbPool.read { db in
+            try ClipItem.fetchOne(
+                db,
+                sql: """
+                    SELECT
+                        id, type,
+                        CASE WHEN text_content IS NULL THEN NULL ELSE SUBSTR(text_content, 1, ?) END AS text_content,
+                        preview_text, content_hash, source_bundle_id, source_app_name,
+                        created_at, last_used_at, use_count, is_pinned,
+                        byte_size, char_count, blob_path, rich_format,
+                        thumbnail_path, image_width, image_height,
+                        title, ocr_text, ocr_status, pin_shortcut
+                    FROM clips
+                    WHERE id = ?
+                    """,
+                arguments: [fetchChars, id]
+            )
+        }
+    }
+
     public func fetchItem(byHash hash: String) async throws -> ClipItem? {
         try await databaseManager.dbPool.read { db in
             try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE content_hash = ?", arguments: [hash])
@@ -244,12 +266,91 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
 
     public func setPinned(id: Int64, isPinned: Bool) async throws -> ClipItem? {
         try await databaseManager.dbPool.write { db in
-            // 仅更新 is_pinned，不触发 clips_au (OF text_content)
+            // 仅更新 is_pinned，不触发 clips_au (OF title, text_content, ocr_text)
             try db.execute(
                 sql: "UPDATE clips SET is_pinned = ? WHERE id = ?",
                 arguments: [isPinned ? 1 : 0, id]
             )
             return try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func fetchPendingOCRImages(limit: Int = 20) async throws -> [ClipItem] {
+        let safeLimit = max(1, limit)
+        return try await databaseManager.dbPool.read { db in
+            try ClipItem.fetchAll(
+                db,
+                sql: """
+                    SELECT *
+                    FROM clips
+                    WHERE type = 'image' AND ocr_status = 0
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                arguments: [safeLimit]
+            )
+        }
+    }
+
+    public func updateOCRResult(
+        id: Int64,
+        ocrText: String?,
+        status: OCRStatus
+    ) async throws -> ClipItem? {
+        let normalizedText: String? = {
+            guard let raw = ocrText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            return ContentProcessing.truncateUTF8(raw, maxBytes: maxInlineTextBytes).text
+        }()
+
+        return try await databaseManager.dbPool.write { db in
+            guard let existing = try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE id = ?",
+                arguments: [id]
+            ) else {
+                return nil
+            }
+
+            // 更新 ocr_text 与 ocr_status（clips_au 触发器自动同步 3 列 clips_fts）
+            try db.execute(
+                sql: "UPDATE clips SET ocr_text = ?, ocr_status = ? WHERE id = ?",
+                arguments: [normalizedText, status.rawValue, id]
+            )
+
+            // 同步更新 clips_cjk_fts（聚合 title + text_content + ocr_text 的 CJK 二元组）
+            try self.refreshCJKBigramIndex(
+                db: db,
+                id: id,
+                title: existing.title,
+                textContent: existing.textContent,
+                ocrText: normalizedText
+            )
+
+            return try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE id = ?", arguments: [id])
+        }
+    }
+
+    /// 重建单条记录的 CJK 二元索引（覆盖 title + text_content + ocr_text）
+    private func refreshCJKBigramIndex(
+        db: Database,
+        id: Int64,
+        title: String?,
+        textContent: String?,
+        ocrText: String?
+    ) throws {
+        try db.execute(sql: "DELETE FROM clips_cjk_fts WHERE rowid = ?", arguments: [id])
+        let combined = [title, textContent, ocrText]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        let tokens = CJKTokenizer.bigramDocument(from: combined)
+        if !tokens.isEmpty {
+            try db.execute(
+                sql: "INSERT INTO clips_cjk_fts(rowid, cjk_tokens) VALUES (?, ?)",
+                arguments: [id, tokens]
+            )
         }
     }
 
@@ -312,8 +413,7 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
             try ClipListItem.fetchAll(
                 db,
                 sql: """
-                    SELECT c.id, c.type, c.preview_text, c.source_bundle_id, c.source_app_name,
-                           c.last_used_at, c.is_pinned, c.thumbnail_path, c.image_width, c.image_height
+                    SELECT \(ClipListItem.aliasedSelectColumnSQL("c"))
                     FROM clips_fts f
                     JOIN clips c ON c.id = f.rowid
                     WHERE clips_fts MATCH ?

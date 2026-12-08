@@ -25,6 +25,63 @@ public enum ClipTypeFilter: String, Equatable, Hashable, Sendable, CaseIterable 
     }
 }
 
+/// 时间范围过滤条件（作用于 clips.last_used_at，闭开区间 [startTimestamp, endTimestamp)）
+public struct TimeRangeFilter: Equatable, Hashable, Sendable {
+    public let startTimestamp: TimeInterval?
+    public let endTimestamp: TimeInterval?
+
+    public init(startTimestamp: TimeInterval? = nil, endTimestamp: TimeInterval? = nil) {
+        self.startTimestamp = startTimestamp
+        self.endTimestamp = endTimestamp
+    }
+
+    public var isEmpty: Bool {
+        startTimestamp == nil && endTimestamp == nil
+    }
+}
+
+/// 预设时间范围（供界面筛选下拉与 time: 语法共用）
+public enum TimeRangePreset: String, Equatable, Hashable, Sendable, CaseIterable, Identifiable {
+    case today
+    case yesterday
+    case last7Days = "7d"
+    case last30Days = "30d"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .today: return "今天"
+        case .yesterday: return "昨天"
+        case .last7Days: return "近 7 天"
+        case .last30Days: return "近 30 天"
+        }
+    }
+
+    public func resolvedRange(now: Date = Date(), calendar: Calendar = .current) -> TimeRangeFilter {
+        let startOfToday = calendar.startOfDay(for: now)
+        switch self {
+        case .today:
+            return TimeRangeFilter(startTimestamp: startOfToday.timeIntervalSince1970, endTimestamp: nil)
+        case .yesterday:
+            let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday)
+                ?? startOfToday.addingTimeInterval(-86_400)
+            return TimeRangeFilter(
+                startTimestamp: startOfYesterday.timeIntervalSince1970,
+                endTimestamp: startOfToday.timeIntervalSince1970
+            )
+        case .last7Days:
+            let start = calendar.date(byAdding: .day, value: -7, to: now)
+                ?? now.addingTimeInterval(-7 * 86_400)
+            return TimeRangeFilter(startTimestamp: start.timeIntervalSince1970, endTimestamp: nil)
+        case .last30Days:
+            let start = calendar.date(byAdding: .day, value: -30, to: now)
+                ?? now.addingTimeInterval(-30 * 86_400)
+            return TimeRangeFilter(startTimestamp: start.timeIntervalSince1970, endTimestamp: nil)
+        }
+    }
+}
+
 /// 经 QueryParser 解析后的结构化查询条件
 public struct SearchQuery: Equatable, Hashable, Sendable {
     /// 原始输入文本
@@ -37,24 +94,28 @@ public struct SearchQuery: Equatable, Hashable, Sendable {
     public let typeFilter: ClipTypeFilter?
     /// pinned: / pinned:true 仅置顶过滤
     public let pinnedOnly: Bool
+    /// time: / after: / before: 时间范围过滤（v0.2 新增）
+    public let timeRange: TimeRangeFilter?
 
     public init(
         rawText: String,
         keywords: [String] = [],
         appFilters: [String] = [],
         typeFilter: ClipTypeFilter? = nil,
-        pinnedOnly: Bool = false
+        pinnedOnly: Bool = false,
+        timeRange: TimeRangeFilter? = nil
     ) {
         self.rawText = rawText
         self.keywords = keywords
         self.appFilters = appFilters
         self.typeFilter = typeFilter
         self.pinnedOnly = pinnedOnly
+        self.timeRange = (timeRange?.isEmpty == true) ? nil : timeRange
     }
 
     /// 是否没有任何关键词与过滤条件（等价于浏览全部历史）
     public var isEmpty: Bool {
-        keywords.isEmpty && appFilters.isEmpty && typeFilter == nil && !pinnedOnly
+        keywords.isEmpty && appFilters.isEmpty && typeFilter == nil && !pinnedOnly && timeRange == nil
     }
 
     /// 长度 >= 3 字符的关键词（可走 FTS5 trigram 索引）

@@ -1,5 +1,6 @@
 // PanelViewModel.swift
-// 历史面板状态管理：80ms 防抖、SearchService 全量搜索 + Keyset 分页、独立 PreviewStore 避免列表重绘、预览 LRU 缓存与后台图像下采样
+// 历史面板状态管理：80ms 防抖、SearchService 全量搜索 + 可视化筛选联动 + Keyset 分页、
+// 独立 PreviewStore 避免列表重绘、预览 LRU 缓存、后台图像下采样与离线 OCR 实时刷新
 
 import AppKit
 import Foundation
@@ -24,13 +25,15 @@ struct PreviewFileEntry: Identifiable, Equatable, Sendable {
 /// 预览区聚合状态（一次性原子赋值，避免多次 objectWillChange 触发重绘）
 struct PreviewSnapshot {
     let detail: ClipItem
-    let attributedText: AttributedString?
+    /// 后台预构建的 NSAttributedString，直接交给原生 NSTextView（allowsNonContiguousLayout）实现 3ms 视口懒排版
+    let nsAttributedText: NSAttributedString?
+    let attributedOCRText: AttributedString?
     let isTextTruncated: Bool
     let image: NSImage?
     let fileEntries: [PreviewFileEntry]
 }
 
-/// 独立预览状态容器：只驱动 PreviewPaneView，加载完成时绝不触发左侧 ClipListView 与顶部 SearchBarView 重绘
+/// 独立预览状态容器：只驱动 PreviewPaneView，加载完成时绝不触发左侧 ClipListView 与顶部搜索/筛选栏重绘
 @MainActor
 final class PreviewStore: ObservableObject {
     @Published private(set) var snapshot: PreviewSnapshot?
@@ -62,7 +65,7 @@ final class PanelViewModel: ObservableObject {
     static let searchDebounceNanoseconds: UInt64 = 80_000_000
     /// 右侧预览区文本最大渲染字符数（SPEC 4.5：前 2 万字符）
     static let maxPreviewCharacters: Int = 20_000
-    /// 右侧预览图片下采样最大边长（覆盖 2x Retina 440×400 预览区，防止 4K/5K 原图主线程卡顿）
+    /// 右侧预览图片下采样最大边长（覆盖 2x Retina 预览区，防止 4K/5K 原图主线程卡顿）
     static let maxPreviewImagePixelSize: Int = 1_200
     /// 计数展示阈值（SPEC 3.4：超过 10,000 显示 "10,000+"）
     static let countDisplayCap: Int = 10_000
@@ -77,12 +80,22 @@ final class PanelViewModel: ObservableObject {
     let previewStore = PreviewStore()
 
     var onDismissRequested: (() -> Void)?
-    /// 粘贴前等待面板完全关闭并归还键盘焦点的异步回调
+    /// 粘贴前准备回调（非固定态关闭面板归还焦点；固定态保持可见并归还焦点给前台应用）
     var onDismissAndAwaitHidden: (() async -> Void)?
     /// 无辅助功能权限降级为“仅复制到剪贴板”时的提示回调
     var onPasteFallbackWithoutPermission: (() -> Void)?
+    /// 通用轻量反馈提示回调
+    var onToastMessage: ((String) -> Void)?
+    /// 固定窗口状态变更回调（同步 FloatingPanel 拖拽能力）
+    var onWindowPinChanged: ((Bool) -> Void)?
+    /// 定位模式变更回调（面板打开时立即调整位置）
+    var onPositionModeChanged: ((PanelPositionMode) -> Void)?
+    /// 外观模式变更回调（立即切换深色/浅色/跟随系统毛玻璃）
+    var onAppearanceModeChanged: ((PanelAppearanceMode) -> Void)?
+    /// 将纯文本（如图片 OCR 识别文字）安全写入系统剪贴板（不触发自身重复监听）
+    var onCopyPlainTextOnly: ((String) -> Void)?
 
-    // MARK: - 发布状态
+    // MARK: - 发布状态（搜索、可视化筛选、窗口控制）
 
     @Published var searchText: String = "" {
         didSet {
@@ -90,6 +103,17 @@ final class PanelViewModel: ObservableObject {
             scheduleSearchDebounced()
         }
     }
+
+    /// 界面可视化筛选状态（与搜索框手打语法自动合并）
+    @Published var selectedTypeFilter: ClipTypeFilter?
+    @Published var pinnedFilterOnly: Bool = false
+    @Published var selectedTimePreset: TimeRangePreset?
+    @Published var selectedAppSource: AppSource?
+    @Published private(set) var availableAppSources: [AppSource] = []
+
+    /// 弹窗定位模式与固定窗口状态
+    @Published var positionMode: PanelPositionMode = PanelPositionStore.shared.mode
+    @Published var isWindowPinned: Bool = false
 
     @Published private(set) var activeQuery: SearchQuery = SearchQuery(rawText: "")
     @Published private(set) var items: [ClipListItem] = []
@@ -102,6 +126,15 @@ final class PanelViewModel: ObservableObject {
     @Published private(set) var totalCountText: String = ""
     @Published private(set) var emptyStateMessage: String = "暂无剪贴板历史"
 
+    /// 是否存在任一搜索词或界面筛选条件
+    var hasActiveFilters: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || selectedTypeFilter != nil
+            || pinnedFilterOnly
+            || selectedTimePreset != nil
+            || selectedAppSource != nil
+    }
+
     // MARK: - 内部任务、分页状态与轻量预览缓存
 
     private var nextCursor: KeysetCursor?
@@ -109,6 +142,7 @@ final class PanelViewModel: ObservableObject {
     private var loadPageTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var countTask: Task<Void, Never>?
+    private var appSourcesTask: Task<Void, Never>?
     private var isPanelVisible: Bool = false
 
     /// 面板打开期间缓存最近访问的 24 条预览快照（面板关闭时立即清空释放内存）
@@ -128,18 +162,79 @@ final class PanelViewModel: ObservableObject {
         self.thumbnailCache = thumbnailCache
     }
 
-    // MARK: - 面板生命周期
+    // MARK: - 窗口控制（定位模式与固定窗口）
 
-    /// 面板即将唤出：重置搜索词并立即拉取最新第一页 50 条与异步总数
-    func onPanelWillShow() {
-        isPanelVisible = true
-        PointerHoverGate.shared.syncCurrentLocation()
+    func setPositionMode(_ mode: PanelPositionMode) {
+        guard positionMode != mode else { return }
+        positionMode = mode
+        PanelPositionStore.shared.mode = mode
+        onPositionModeChanged?(mode)
+        onToastMessage?("弹窗定位已切换为：\(mode.displayName)")
+    }
+
+    func toggleWindowPinned() {
+        isWindowPinned.toggle()
+        onWindowPinChanged?(isWindowPinned)
+        onToastMessage?(isWindowPinned ? "已固定窗口（点击外部或粘贴后保持打开，可拖动位置）" : "已取消固定窗口")
+    }
+
+    // MARK: - 可视化筛选按钮控制
+
+    func setTypeFilter(_ filter: ClipTypeFilter?) {
+        guard selectedTypeFilter != filter else { return }
+        selectedTypeFilter = filter
+        reloadFromStart(rawQuery: searchText)
+    }
+
+    func togglePinnedFilter() {
+        pinnedFilterOnly.toggle()
+        reloadFromStart(rawQuery: searchText)
+    }
+
+    func setTimePreset(_ preset: TimeRangePreset?) {
+        guard selectedTimePreset != preset else { return }
+        selectedTimePreset = preset
+        reloadFromStart(rawQuery: searchText)
+    }
+
+    func setAppSource(_ source: AppSource?) {
+        guard selectedAppSource?.bundleID != source?.bundleID else { return }
+        selectedAppSource = source
+        reloadFromStart(rawQuery: searchText)
+    }
+
+    func resetAllFilters() {
         searchDebounceTask?.cancel()
-        clearPreviewCache()
+        selectedTypeFilter = nil
+        pinnedFilterOnly = false
+        selectedTimePreset = nil
+        selectedAppSource = nil
         if !searchText.isEmpty {
             searchText = ""
         }
         reloadFromStart(rawQuery: "")
+    }
+
+    // MARK: - 面板生命周期
+
+    /// 面板即将唤出：同步定位偏好、拉取来源应用列表、加载首屏 50 条与异步总数
+    func onPanelWillShow() {
+        isPanelVisible = true
+        positionMode = PanelPositionStore.shared.mode
+        PointerHoverGate.shared.syncCurrentLocation()
+        searchDebounceTask?.cancel()
+        clearPreviewCache()
+        if !isWindowPinned {
+            selectedTypeFilter = nil
+            pinnedFilterOnly = false
+            selectedTimePreset = nil
+            selectedAppSource = nil
+            if !searchText.isEmpty {
+                searchText = ""
+            }
+        }
+        refreshAppSourcesAsync()
+        reloadFromStart(rawQuery: searchText)
     }
 
     /// 面板已完全隐藏：取消在途任务并释放预览大图、大文本与列表状态，控制后台常驻内存
@@ -149,6 +244,7 @@ final class PanelViewModel: ObservableObject {
         loadPageTask?.cancel()
         previewTask?.cancel()
         countTask?.cancel()
+        appSourcesTask?.cancel()
 
         activeQuery = SearchQuery(rawText: "")
         items = []
@@ -158,6 +254,47 @@ final class PanelViewModel: ObservableObject {
         selectedID = nil
         clearPreviewCache()
         previewStore.clear()
+    }
+
+    /// 后台离线 OCR 完成时实时刷新当前列表项与预览区
+    func handleOCRCompleted(_ updated: ClipItem) {
+        previewMemoryCache.removeValue(forKey: updated.id)
+        guard isPanelVisible else { return }
+
+        if let idx = items.firstIndex(where: { $0.id == updated.id }) {
+            let old = items[idx]
+            let previewSnippet = updated.ocrText.map { String($0.prefix(160)) }
+            items[idx] = ClipListItem(
+                id: old.id,
+                type: old.type,
+                previewText: old.previewText,
+                sourceBundleID: old.sourceBundleID,
+                sourceAppName: old.sourceAppName,
+                lastUsedAt: old.lastUsedAt,
+                isPinned: old.isPinned,
+                thumbnailPath: old.thumbnailPath,
+                imageWidth: old.imageWidth,
+                imageHeight: old.imageHeight,
+                title: updated.title,
+                ocrPreview: previewSnippet,
+                ocrStatus: updated.ocrStatus,
+                pinShortcut: updated.pinShortcut
+            )
+        }
+
+        if selectedID == updated.id {
+            loadPreview(for: updated.id)
+        }
+    }
+
+    private func refreshAppSourcesAsync() {
+        appSourcesTask?.cancel()
+        appSourcesTask = Task { [weak self] in
+            guard let self else { return }
+            if let sources = try? await self.storage.fetchAppSources(), !Task.isCancelled {
+                self.availableAppSources = Array(sources.prefix(20))
+            }
+        }
     }
 
     // MARK: - 搜索与分页加载（统一走 SearchService，支持全量分页与异步封顶计数）
@@ -178,17 +315,69 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
+    /// 将搜索框手打语法与可视化筛选按钮条件合并为统一 SearchQuery
+    private func buildEffectiveQuery(from rawQuery: String) -> SearchQuery {
+        let parsed = searchService.parseQuery(rawQuery)
+
+        var mergedApps = parsed.appFilters
+        if let selectedApp = selectedAppSource,
+           !mergedApps.contains(where: { $0.caseInsensitiveCompare(selectedApp.bundleID) == .orderedSame }) {
+            mergedApps.append(selectedApp.bundleID)
+        }
+
+        let mergedType = parsed.typeFilter ?? selectedTypeFilter
+        let mergedPinned = parsed.pinnedOnly || pinnedFilterOnly
+
+        let mergedTimeRange: TimeRangeFilter? = {
+            let uiRange = selectedTimePreset?.resolvedRange()
+            switch (parsed.timeRange, uiRange) {
+            case (nil, nil):
+                return nil
+            case (let a?, nil):
+                return a
+            case (nil, let b?):
+                return b
+            case (let a?, let b?):
+                let start: TimeInterval? = {
+                    switch (a.startTimestamp, b.startTimestamp) {
+                    case (let x?, let y?): return max(x, y)
+                    case (let x?, nil): return x
+                    case (nil, let y?): return y
+                    case (nil, nil): return nil
+                    }
+                }()
+                let end: TimeInterval? = {
+                    switch (a.endTimestamp, b.endTimestamp) {
+                    case (let x?, let y?): return min(x, y)
+                    case (let x?, nil): return x
+                    case (nil, let y?): return y
+                    case (nil, nil): return nil
+                    }
+                }()
+                return TimeRangeFilter(startTimestamp: start, endTimestamp: end)
+            }
+        }()
+
+        return SearchQuery(
+            rawText: rawQuery,
+            keywords: parsed.keywords,
+            appFilters: mergedApps,
+            typeFilter: mergedType,
+            pinnedOnly: mergedPinned,
+            timeRange: mergedTimeRange
+        )
+    }
+
     /// 从首页重新加载（首屏 50 条优先返回，总数异步统计）
     func reloadFromStart(rawQuery: String, preferredSelectedID: Int64? = nil) {
         loadPageTask?.cancel()
         countTask?.cancel()
 
-        let parsedQuery = searchService.parseQuery(rawQuery)
-        if activeQuery.keywords != parsedQuery.keywords {
-            // 高亮关键词变更时失效文本预览缓存
+        let effectiveQuery = buildEffectiveQuery(from: rawQuery)
+        if activeQuery.keywords != effectiveQuery.keywords {
             clearPreviewCache()
         }
-        activeQuery = parsedQuery
+        activeQuery = effectiveQuery
         nextCursor = nil
         hasMore = false
         isLoadingPage = true
@@ -197,7 +386,7 @@ final class PanelViewModel: ObservableObject {
             guard let self else { return }
             do {
                 let page = try await self.searchService.search(
-                    query: parsedQuery,
+                    query: effectiveQuery,
                     limit: Self.pageSize,
                     after: nil
                 )
@@ -207,11 +396,10 @@ final class PanelViewModel: ObservableObject {
                 self.nextCursor = page.nextCursor
                 self.hasMore = page.hasMore
                 self.isLoadingPage = false
-                self.emptyStateMessage = parsedQuery.isEmpty ? "暂无剪贴板历史" : "没有匹配的结果"
+                self.emptyStateMessage = effectiveQuery.isEmpty ? "暂无剪贴板历史" : "没有匹配的结果"
                 self.restoreOrSelectFirst(preferredID: preferredSelectedID)
 
-                // 首屏返回后再异步统计结果总数（超 10,000 显示 "10,000+"）
-                self.refreshCountAsync(for: parsedQuery)
+                self.refreshCountAsync(for: effectiveQuery)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoadingPage = false
@@ -292,7 +480,6 @@ final class PanelViewModel: ObservableObject {
 
         let targetIndex = max(0, min(items.count - 1, currentIndex + delta))
         let targetItem = items[targetIndex]
-        // 键盘导航时记录当前鼠标静止坐标，避免列表滚动穿过静止光标时触发 hover 抢回选中项
         PointerHoverGate.shared.syncCurrentLocation()
         select(id: targetItem.id, fromKeyboard: true)
 
@@ -337,7 +524,6 @@ final class PanelViewModel: ObservableObject {
             return
         }
 
-        // 命中热缓存时 0ms 同步切换（来回点选丝滑无闪烁）
         if let cached = previewMemoryCache[id] {
             previewStore.update(snapshot: cached)
             return
@@ -349,7 +535,11 @@ final class PanelViewModel: ObservableObject {
         previewTask = Task { [weak self] in
             guard let self else { return }
             do {
-                guard let detail = try await storage.fetchItem(id: id) else {
+                // 使用 SQLite SUBSTR 仅读取预览所需前 20,001 字符，避免 1MB 大文本整块反序列化阻塞
+                guard let detail = try await storage.fetchPreviewItem(
+                    id: id,
+                    maxTextChars: Self.maxPreviewCharacters
+                ) else {
                     guard !Task.isCancelled else { return }
                     self.previewStore.clear()
                     return
@@ -359,14 +549,14 @@ final class PanelViewModel: ObservableObject {
                 let snapshot: PreviewSnapshot
                 switch detail.type {
                 case .text, .richText:
-                    // 在后台线程完成截断与高亮 AttributedString 构造，彻底释放主线程
-                    let (attributed, truncated) = await Task.detached(priority: .userInitiated) {
-                        Self.buildPreviewText(for: detail, keywords: keywords)
+                    let (nsAttributed, truncated) = await Task.detached(priority: .userInitiated) {
+                        Self.buildPreviewNSAttributedText(for: detail, keywords: keywords)
                     }.value
                     guard !Task.isCancelled else { return }
                     snapshot = PreviewSnapshot(
                         detail: detail,
-                        attributedText: attributed,
+                        nsAttributedText: nsAttributed,
+                        attributedOCRText: nil,
                         isTextTruncated: truncated,
                         image: nil,
                         fileEntries: []
@@ -375,14 +565,16 @@ final class PanelViewModel: ObservableObject {
                 case .image:
                     let imageData = try await storage.loadBlobData(for: detail)
                     guard !Task.isCancelled else { return }
-                    let decodedImage: NSImage? = await Task.detached(priority: .userInitiated) {
-                        guard let imageData else { return nil }
-                        return Self.decodeDownsampledPreviewImage(from: imageData)
+                    let (decodedImage, ocrAttributed): (NSImage?, AttributedString?) = await Task.detached(priority: .userInitiated) {
+                        let img = imageData.flatMap { Self.decodeDownsampledPreviewImage(from: $0) }
+                        let ocrAttr = Self.buildHighlightedText(detail.ocrText, keywords: keywords, monospaced: false)
+                        return (img, ocrAttr)
                     }.value
                     guard !Task.isCancelled else { return }
                     snapshot = PreviewSnapshot(
                         detail: detail,
-                        attributedText: nil,
+                        nsAttributedText: nil,
+                        attributedOCRText: ocrAttributed,
                         isTextTruncated: false,
                         image: decodedImage,
                         fileEntries: []
@@ -401,7 +593,8 @@ final class PanelViewModel: ObservableObject {
                     guard !Task.isCancelled else { return }
                     snapshot = PreviewSnapshot(
                         detail: detail,
-                        attributedText: nil,
+                        nsAttributedText: nil,
+                        attributedOCRText: nil,
                         isTextTruncated: false,
                         image: nil,
                         fileEntries: entries
@@ -418,26 +611,65 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    private nonisolated static func buildPreviewText(
+    private nonisolated static func buildPreviewNSAttributedText(
         for detail: ClipItem,
         keywords: [String]
-    ) -> (AttributedString, Bool) {
+    ) -> (NSAttributedString, Bool) {
         let storedText = detail.textContent ?? ""
         let exceededLimit = storedText.count > maxPreviewCharacters
         let raw = exceededLimit ? String(storedText.prefix(maxPreviewCharacters)) : storedText
         let truncated = detail.isTextTruncatedInDatabase || exceededLimit
 
-        var attributed = AttributedString(raw)
+        let baseFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2.5
+
+        let attributed = NSMutableAttributedString(
+            string: raw,
+            attributes: [
+                .font: baseFont,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
+            ]
+        )
+
         if !keywords.isEmpty && !raw.isEmpty {
+            let boldFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .bold)
+            let ranges = HighlightRangeFinder.findRanges(in: raw, keywords: keywords)
+            for range in ranges {
+                let nsRange = NSRange(range, in: raw)
+                attributed.addAttributes(
+                    [
+                        .font: boldFont,
+                        .foregroundColor: NSColor.controlAccentColor
+                    ],
+                    range: nsRange
+                )
+            }
+        }
+
+        return (attributed, truncated)
+    }
+
+    private nonisolated static func buildHighlightedText(
+        _ rawText: String?,
+        keywords: [String],
+        monospaced: Bool
+    ) -> AttributedString? {
+        guard let raw = rawText, !raw.isEmpty else { return nil }
+        var attributed = AttributedString(raw)
+        if !keywords.isEmpty {
             let ranges = HighlightRangeFinder.findRanges(in: raw, keywords: keywords)
             for range in ranges {
                 if let attrRange = Range(range, in: attributed) {
-                    attributed[attrRange].font = .system(size: 12, weight: .bold, design: .monospaced)
+                    attributed[attrRange].font = monospaced
+                        ? .system(size: 12, weight: .bold, design: .monospaced)
+                        : .system(size: 12, weight: .bold)
                     attributed[attrRange].foregroundColor = .accentColor
                 }
             }
         }
-        return (attributed, truncated)
+        return attributed
     }
 
     /// 使用 ImageIO 后台预解码并下采样至预览区适配分辨率，避免 4K/5K 原图在主线程卡顿
@@ -457,38 +689,23 @@ final class PanelViewModel: ObservableObject {
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
-    // MARK: - 键盘动作（粘贴、纯文本粘贴、快速粘贴、仅复制、置顶、删除）
+    // MARK: - 条目动作（供右键菜单、底部操作按钮条与快捷键统一调用）
 
     func performPrimaryActionOnSelected(asPlainText: Bool) {
         guard let selectedID else { return }
-        performPaste(itemID: selectedID, asPlainText: asPlainText)
+        pasteItem(id: selectedID, asPlainText: asPlainText)
     }
 
     func performQuickAction(at index: Int, asPlainText: Bool = false) {
         guard index >= 0, index < min(9, items.count) else { return }
-        let targetID = items[index].id
-        performPaste(itemID: targetID, asPlainText: asPlainText)
+        pasteItem(id: items[index].id, asPlainText: asPlainText)
     }
 
-    func copySelectedOnly() {
-        guard let selectedID else { return }
+    func pasteItem(id: Int64, asPlainText: Bool) {
         Task { [weak self] in
             guard let self else { return }
             do {
-                guard let fullItem = try await self.storage.fetchItem(id: selectedID) else { return }
-                _ = try await self.pasteService.copyOnly(item: fullItem)
-                self.onDismissRequested?()
-            } catch {
-                // 写入失败时不强制关闭，便于用户重试
-            }
-        }
-    }
-
-    private func performPaste(itemID: Int64, asPlainText: Bool) {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                guard let fullItem = try await self.storage.fetchItem(id: itemID) else { return }
+                guard let fullItem = try await self.storage.fetchItem(id: id) else { return }
                 let outcome = try await self.pasteService.paste(
                     item: fullItem,
                     asPlainText: asPlainText,
@@ -510,19 +727,66 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    func togglePinSelected() {
-        guard let selectedID,
-              let index = items.firstIndex(where: { $0.id == selectedID }) else {
-            return
+    func copySelectedOnly() {
+        guard let selectedID else { return }
+        copyItemOnly(id: selectedID)
+    }
+
+    func copyItemOnly(id: Int64) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let fullItem = try await self.storage.fetchItem(id: id) else { return }
+                _ = try await self.pasteService.copyOnly(item: fullItem)
+                self.onToastMessage?("已复制到剪贴板")
+                if !self.isWindowPinned {
+                    self.onDismissRequested?()
+                }
+            } catch {
+                // 写入失败时不强制关闭，便于用户重试
+            }
         }
-        let nextPinned = !items[index].isPinned
-        previewMemoryCache.removeValue(forKey: selectedID)
+    }
+
+    func copyOCRText(for id: Int64) {
+        Task { [weak self] in
+            guard let self else { return }
+            guard let fullItem = try? await self.storage.fetchItem(id: id),
+                  let ocrText = fullItem.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !ocrText.isEmpty else {
+                self.onToastMessage?("该图片暂无可复制的 OCR 文字")
+                return
+            }
+
+            if let onCopyPlainTextOnly = self.onCopyPlainTextOnly {
+                onCopyPlainTextOnly(ocrText)
+            } else {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(ocrText, forType: .string)
+            }
+            self.onToastMessage?("已复制截图 OCR 识别文字")
+        }
+    }
+
+    func togglePinSelected() {
+        guard let selectedID else { return }
+        togglePin(id: selectedID)
+    }
+
+    func togglePin(id: Int64) {
+        let currentPinned: Bool? = items.first(where: { $0.id == id })?.isPinned
+            ?? (previewStore.snapshot?.detail.id == id ? previewStore.snapshot?.detail.isPinned : nil)
+        guard let currentPinned else { return }
+
+        let nextPinned = !currentPinned
+        previewMemoryCache.removeValue(forKey: id)
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await self.storage.setPinned(id: selectedID, isPinned: nextPinned)
-                self.reloadFromStart(rawQuery: self.searchText, preferredSelectedID: selectedID)
+                _ = try await self.storage.setPinned(id: id, isPinned: nextPinned)
+                self.reloadFromStart(rawQuery: self.searchText, preferredSelectedID: id)
             } catch {
                 // 静默忽略单次失败
             }
@@ -531,24 +795,30 @@ final class PanelViewModel: ObservableObject {
 
     func deleteSelected() {
         guard let selectedID else { return }
-        previewMemoryCache.removeValue(forKey: selectedID)
+        deleteItem(id: selectedID)
+    }
+
+    func deleteItem(id: Int64) {
+        previewMemoryCache.removeValue(forKey: id)
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                let deleted = try await self.storage.delete(id: selectedID)
+                let deleted = try await self.storage.delete(id: id)
                 guard deleted else { return }
 
-                if let currentIdx = self.items.firstIndex(where: { $0.id == selectedID }) {
+                if let currentIdx = self.items.firstIndex(where: { $0.id == id }) {
                     self.items.remove(at: currentIdx)
-                    if self.items.isEmpty {
-                        self.selectedID = nil
-                        self.previewStore.clear()
-                    } else {
-                        let nextIdx = min(currentIdx, self.items.count - 1)
-                        let nextID = self.items[nextIdx].id
-                        self.selectedID = nextID
-                        self.loadPreview(for: nextID)
+                    if self.selectedID == id {
+                        if self.items.isEmpty {
+                            self.selectedID = nil
+                            self.previewStore.clear()
+                        } else {
+                            let nextIdx = min(currentIdx, self.items.count - 1)
+                            let nextID = self.items[nextIdx].id
+                            self.selectedID = nextID
+                            self.loadPreview(for: nextID)
+                        }
                     }
                 }
 

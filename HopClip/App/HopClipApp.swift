@@ -82,6 +82,8 @@ final class AppRuntimeState: ObservableObject {
     private(set) var searchService: SQLiteSearchService?
     private(set) var ignoredAppsStore: IgnoredAppsStore?
     private(set) var retentionPolicyStore: RetentionPolicyStore?
+    private(set) var ocrSettingsStore: OCRSettingsStore?
+    private(set) var ocrWorker: OCRWorker?
     private(set) var clipboardMonitor: ClipboardMonitor?
     private(set) var pasteService: PasteService?
     private(set) var panelController: PanelController?
@@ -126,15 +128,32 @@ final class AppRuntimeState: ObservableObject {
             let search = SQLiteSearchService(databaseManager: dbManager)
             let ignoredApps = IgnoredAppsStore()
             let retentionStore = RetentionPolicyStore()
+            let ocrSettings = OCRSettingsStore()
+
+            let ocrWorker = OCRWorker(
+                storage: storage,
+                ocrService: VisionOCRService(),
+                settingsStore: ocrSettings,
+                onOCRCompleted: { [weak self] updatedItem in
+                    Task { @MainActor [weak self] in
+                        self?.panelController?.viewModel.handleOCRCompleted(updatedItem)
+                    }
+                }
+            )
 
             let monitor = ClipboardMonitor(
                 storage: storage,
                 pasteboard: SystemPasteboardReader(),
                 appProvider: SystemFrontmostApplicationProvider(),
                 ignoredApps: ignoredApps,
-                onSaved: { [weak self] _ in
+                onSaved: { [weak self] saveResult in
                     Task { @MainActor [weak self] in
                         self?.refreshClipCountSnapshot()
+                    }
+                    if saveResult.item.type == .image && saveResult.item.ocrStatus == .pending {
+                        Task {
+                            await ocrWorker.enqueue(clipID: saveResult.item.id)
+                        }
                     }
                 },
                 onError: { [weak self] error in
@@ -157,6 +176,18 @@ final class AppRuntimeState: ObservableObject {
                 pasteService: paste,
                 thumbnailCache: thumbnailCache
             )
+            viewModel.onCopyPlainTextOnly = { [weak monitor] text in
+                let writeBlock = {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(text, forType: .string)
+                }
+                if let monitor {
+                    monitor.performSelfWrite(writeBlock)
+                } else {
+                    writeBlock()
+                }
+            }
             let controller = PanelController(viewModel: viewModel)
 
             self.dataDirectoryURL = paths.rootDirectoryURL
@@ -165,11 +196,16 @@ final class AppRuntimeState: ObservableObject {
             self.searchService = search
             self.ignoredAppsStore = ignoredApps
             self.retentionPolicyStore = retentionStore
+            self.ocrSettingsStore = ocrSettings
+            self.ocrWorker = ocrWorker
             self.clipboardMonitor = monitor
             self.pasteService = paste
             self.panelController = controller
 
             monitor.start()
+            Task {
+                await ocrWorker.start()
+            }
             refreshClipCountSnapshot()
             scheduleRetentionCleanup()
             updater.startScheduledChecks()
@@ -193,15 +229,18 @@ final class AppRuntimeState: ObservableObject {
         guard let storage = clipStorage,
               let ignoredApps = ignoredAppsStore,
               let retentionStore = retentionPolicyStore,
+              let ocrSettings = ocrSettingsStore,
               let dataDir = dataDirectoryURL else {
             return
         }
 
         if settingsWindowController == nil {
+            let worker = self.ocrWorker
             let vm = SettingsViewModel(
                 storage: storage,
                 ignoredAppsStore: ignoredApps,
                 retentionPolicyStore: retentionStore,
+                ocrSettingsStore: ocrSettings,
                 accessibilityChecker: accessibilityChecker,
                 launchAtLoginController: launchAtLoginController,
                 updater: updater,
@@ -211,6 +250,17 @@ final class AppRuntimeState: ObservableObject {
                 },
                 onAccessibilityTrustChanged: { [weak self] trusted in
                     self?.isAccessibilityTrusted = trusted
+                },
+                onOCREnabledChanged: { enabled in
+                    if enabled {
+                        Task { await worker?.triggerBackfill() }
+                    }
+                },
+                onPositionModeChanged: { [weak self] mode in
+                    self?.panelController?.viewModel.positionMode = mode
+                },
+                onAppearanceModeChanged: { [weak self] mode in
+                    self?.panelController?.viewModel.onAppearanceModeChanged?(mode)
                 }
             )
             settingsWindowController = SettingsWindowController(viewModel: vm)
@@ -273,6 +323,9 @@ final class AppRuntimeState: ObservableObject {
         updater.stopScheduledChecks()
         retentionTimer?.invalidate()
         retentionTimer = nil
+        if let worker = ocrWorker {
+            Task { await worker.stop() }
+        }
         settingsWindowController?.close()
         accessibilityGuideController?.close()
         panelController?.hide()

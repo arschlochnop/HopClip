@@ -1,29 +1,333 @@
 // HistoryPanelView.swift
-// 历史面板主容器（SPEC 4.2 ~ 4.6）：顶部 52pt 搜索框 + 1pt 分隔线 + 左侧 42% 结果列表 + 右侧 58% 预览区，无底部常驻快捷键栏
+// 方案 A+ 主面板容器（SPEC 7.2）：820×520 原生液态毛玻璃 + 深邃染色层 + 方案 B 轻底细描边按钮体系
+// 提供通用 NativeMenuButton（避免 SwiftUI Menu 在 macOS 吞掉背景/描边/箭头颜色）
 
 import AppKit
 import HopClipCore
 import SwiftUI
 
-/// 剪贴板历史浮动面板主视图
+// MARK: - 方案 A+ 视觉 Token 与品牌色（严格对齐定稿设计稿）
+
+enum HopClipSurface {
+    /// 品牌电光蓝渐变（主粘贴按钮、当前激活类型胶囊）
+    static let brandBlueGradient = LinearGradient(
+        colors: [
+            Color(red: 0.231, green: 0.510, blue: 0.965), // #3B82F6
+            Color(red: 0.145, green: 0.388, blue: 0.922)  // #2563EB
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
+    static let brandBlue = Color(red: 0.231, green: 0.510, blue: 0.965)
+    static let brandBlueTextDark = Color(red: 0.576, green: 0.773, blue: 0.992) // #93C5FD
+    static let brandBlueTextLight = Color(red: 0.145, green: 0.388, blue: 0.922)
+    static let pinAmber = Color(red: 0.961, green: 0.620, blue: 0.043)         // #F59E0B
+
+    /// 叠加在 NSVisualEffectView(.hudWindow) 上的染色层，避免透出杂乱壁纸/深浅窗口变灰泥色
+    static func panelTint(for scheme: ColorScheme) -> Color {
+        if scheme == .dark {
+            return Color(red: 0.106, green: 0.122, blue: 0.157).opacity(0.82) // ~rgba(27, 31, 40, 0.82)
+        } else {
+            return Color(red: 0.980, green: 0.984, blue: 0.992).opacity(0.86) // ~rgba(250, 251, 253, 0.86)
+        }
+    }
+
+    /// 方案 B 按钮轻底色
+    static func softFill(for scheme: ColorScheme, hovered: Bool = false) -> Color {
+        if scheme == .dark {
+            return Color.white.opacity(hovered ? 0.125 : 0.068)
+        } else {
+            return Color.white.opacity(hovered ? 0.98 : 0.82)
+        }
+    }
+
+    /// 方案 B 按钮 1px 细描边
+    static func softBorder(for scheme: ColorScheme, hovered: Bool = false) -> Color {
+        if scheme == .dark {
+            return Color.white.opacity(hovered ? 0.25 : 0.14)
+        } else {
+            return Color.black.opacity(hovered ? 0.22 : 0.12)
+        }
+    }
+
+    /// 搜索槽与正文卡片衬底
+    static func cardFill(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.76)
+    }
+
+    /// 筛选条与底部栏微弱底色
+    static func subBarFill(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.035) : Color.black.opacity(0.03)
+    }
+
+    /// 细分割线
+    static func hairlineBorder(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09)
+    }
+
+    /// 选中行柔和电光蓝底与描边
+    static func selectedRowFill(for scheme: ColorScheme) -> Color {
+        brandBlue.opacity(scheme == .dark ? 0.22 : 0.13)
+    }
+
+    static func selectedRowBorder(for scheme: ColorScheme) -> Color {
+        brandBlue.opacity(scheme == .dark ? 0.48 : 0.36)
+    }
+}
+
+/// 方案 B 风格轻底细描边按钮（支持 3 态：普通轻底细描边 / 柔和激活态 / 品牌蓝实心胶囊态）
+struct HopClipSoftButtonStyle: ButtonStyle {
+    var isSolidPrimary: Bool = false
+    var isActive: Bool = false
+    var accentTint: Color = HopClipSurface.brandBlue
+    var isPill: Bool = false
+    var horizontalPadding: CGFloat = 10
+    var verticalPadding: CGFloat = 5
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let radius: CGFloat = isPill ? 999 : 7
+        let activeTextColor: Color = {
+            if isSolidPrimary { return .white }
+            if isActive {
+                if accentTint == HopClipSurface.brandBlue {
+                    return colorScheme == .dark ? HopClipSurface.brandBlueTextDark : HopClipSurface.brandBlueTextLight
+                }
+                return accentTint
+            }
+            return colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary
+        }()
+
+        let borderColor: Color = {
+            if isSolidPrimary { return Color.white.opacity(0.20) }
+            if isActive { return accentTint.opacity(colorScheme == .dark ? 0.50 : 0.42) }
+            return HopClipSurface.softBorder(for: colorScheme, hovered: isHovered || configuration.isPressed)
+        }()
+
+        configuration.label
+            .font(.system(size: 12, weight: (isSolidPrimary || isActive) ? .medium : .regular))
+            .foregroundStyle(activeTextColor)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background {
+                if isSolidPrimary {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(HopClipSurface.brandBlueGradient)
+                } else if isActive {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(accentTint.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                } else {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(HopClipSurface.softFill(for: colorScheme, hovered: isHovered || configuration.isPressed))
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 1)
+            )
+            .opacity(configuration.isPressed ? 0.86 : 1.0)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+    }
+}
+
+// MARK: - 原生 NSMenu 锚点按钮（彻底解决 SwiftUI Menu 吞掉背景、描边和箭头颜色的问题）
+
+struct NativeMenuEntry {
+    let title: String
+    let symbolName: String?
+    let isChecked: Bool
+    let isSeparator: Bool
+    let action: (() -> Void)?
+
+    init(title: String, symbolName: String? = nil, isChecked: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.symbolName = symbolName
+        self.isChecked = isChecked
+        self.isSeparator = false
+        self.action = action
+    }
+
+    private init(separator: Bool) {
+        self.title = ""
+        self.symbolName = nil
+        self.isChecked = false
+        self.isSeparator = separator
+        self.action = nil
+    }
+
+    static var separator: NativeMenuEntry { NativeMenuEntry(separator: true) }
+}
+
+enum NativeMenuPlacement {
+    case below
+    case above
+}
+
+/// 用任意自定义 SwiftUI 视觉标签承接点击，并原地弹出原生 macOS NSMenu（0ms 响应、样式 100% 精准）
+struct HopClipNativeMenuButton<Label: View>: View {
+    let entries: () -> [NativeMenuEntry]
+    var placement: NativeMenuPlacement = .below
+    var isSoftButton: Bool = true
+    var isActive: Bool = false
+    var accentTint: Color = HopClipSurface.brandBlue
+    var isPill: Bool = false
+    var horizontalPadding: CGFloat = 10
+    var verticalPadding: CGFloat = 5
+    @ViewBuilder let label: () -> Label
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Group {
+            if isSoftButton {
+                let radius: CGFloat = isPill ? 999 : 7
+                let textColor: Color = {
+                    if isActive {
+                        return colorScheme == .dark ? HopClipSurface.brandBlueTextDark : HopClipSurface.brandBlueTextLight
+                    }
+                    return colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary
+                }()
+                let fill = isActive
+                    ? accentTint.opacity(colorScheme == .dark ? 0.22 : 0.14)
+                    : HopClipSurface.softFill(for: colorScheme, hovered: isHovered)
+                let stroke = isActive
+                    ? accentTint.opacity(colorScheme == .dark ? 0.50 : 0.42)
+                    : HopClipSurface.softBorder(for: colorScheme, hovered: isHovered)
+
+                label()
+                    .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                    .foregroundStyle(textColor)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding)
+                    .background(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(fill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(stroke, lineWidth: 1)
+                    )
+            } else {
+                label()
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .overlay {
+            NativeMenuClickOverlay(entries: entries, placement: placement)
+        }
+    }
+}
+
+private struct NativeMenuClickOverlay: NSViewRepresentable {
+    let entries: () -> [NativeMenuEntry]
+    let placement: NativeMenuPlacement
+
+    func makeNSView(context: Context) -> NativeMenuTriggerNSView {
+        let view = NativeMenuTriggerNSView()
+        view.entriesProvider = entries
+        view.placement = placement
+        return view
+    }
+
+    func updateNSView(_ nsView: NativeMenuTriggerNSView, context: Context) {
+        nsView.entriesProvider = entries
+        nsView.placement = placement
+    }
+}
+
+private final class NativeMenuTriggerNSView: NSView {
+    var entriesProvider: (() -> [NativeMenuEntry])?
+    var placement: NativeMenuPlacement = .below
+    private var retainedActions: [() -> Void] = []
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let entries = entriesProvider?(), !entries.isEmpty else { return }
+        retainedActions.removeAll()
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for entry in entries {
+            if entry.isSeparator {
+                menu.addItem(.separator())
+                continue
+            }
+            let item = NSMenuItem(title: entry.title, action: #selector(handleMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = entry.isChecked ? .on : .off
+            if let symbol = entry.symbolName {
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            }
+            if let action = entry.action {
+                item.tag = retainedActions.count
+                retainedActions.append(action)
+            } else {
+                item.tag = -1
+                item.isEnabled = false
+            }
+            menu.addItem(item)
+        }
+
+        let anchorPoint: NSPoint
+        switch placement {
+        case .below:
+            anchorPoint = NSPoint(x: 0, y: -4)
+        case .above:
+            anchorPoint = NSPoint(x: 0, y: bounds.height + 4)
+        }
+        menu.popUp(positioning: nil, at: anchorPoint, in: self)
+    }
+
+    @objc private func handleMenuItem(_ sender: NSMenuItem) {
+        let index = sender.tag
+        guard index >= 0, index < retainedActions.count else { return }
+        retainedActions[index]()
+    }
+}
+
+// MARK: - 主面板视图
+
+/// 剪贴板历史浮动面板主视图（方案 A+）
 struct HistoryPanelView: View {
     @ObservedObject var viewModel: PanelViewModel
     let onSearchFieldReady: (NSTextField) -> Void
     let onRequestFocusSearchField: () -> Void
 
-    /// 左侧列表宽度（760pt × 42% ≈ 319pt，按 SPEC 4.4）
-    private let listPaneWidth: CGFloat = 319
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// 左侧列表宽度（820pt × 41% ≈ 338pt）
+    private let listPaneWidth: CGFloat = 338
 
     var body: some View {
         VStack(spacing: 0) {
+            // ① 顶部搜索框 + 定位模式下拉 + 固定窗口按钮
             SearchBarView(
-                text: $viewModel.searchText,
-                totalCountText: viewModel.totalCountText,
+                viewModel: viewModel,
                 onTextFieldReady: onSearchFieldReady
             )
 
-            Divider()
+            Rectangle()
+                .fill(HopClipSurface.hairlineBorder(for: colorScheme))
+                .frame(height: 1)
 
+            // ② 第二行可视化筛选条（类型 / 置顶 / 时间 / 来源应用）
+            FilterBarView(viewModel: viewModel)
+
+            Rectangle()
+                .fill(HopClipSurface.hairlineBorder(for: colorScheme))
+                .frame(height: 1)
+
+            // ③ 主体双栏：左侧结果列表 + 右侧预览与操作栏
             HStack(spacing: 0) {
                 ClipListView(
                     viewModel: viewModel,
@@ -33,22 +337,195 @@ struct HistoryPanelView: View {
                     },
                     onRowDoubleClick: { item in
                         viewModel.select(id: item.id)
-                        viewModel.performPrimaryActionOnSelected(asPlainText: false)
+                        viewModel.pasteItem(id: item.id, asPlainText: false)
                     }
                 )
                 .frame(width: listPaneWidth)
 
-                Divider()
+                Rectangle()
+                    .fill(HopClipSurface.hairlineBorder(for: colorScheme))
+                    .frame(width: 1)
 
-                PreviewPaneView(previewStore: viewModel.previewStore)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                PreviewPaneView(
+                    previewStore: viewModel.previewStore,
+                    onPasteOriginal: { id in viewModel.pasteItem(id: id, asPlainText: false) },
+                    onPastePlainText: { id in viewModel.pasteItem(id: id, asPlainText: true) },
+                    onCopyOnly: { id in viewModel.copyItemOnly(id: id) },
+                    onCopyOCRText: { id in viewModel.copyOCRText(for: id) },
+                    onTogglePin: { id in viewModel.togglePin(id: id) },
+                    onDelete: { id in viewModel.deleteItem(id: id) }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: FloatingPanel.panelSize.width, height: FloatingPanel.panelSize.height)
+        .background(HopClipSurface.panelTint(for: colorScheme))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.12),
+                    lineWidth: 1
+                )
         )
+    }
+}
+
+// MARK: - 第二行可视化筛选条
+
+private struct FilterBarView: View {
+    @ObservedObject var viewModel: PanelViewModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 6) {
+            // 类型筛选胶囊（当前选中态用品牌蓝实心胶囊，未选中用方案 B 轻底细描边）
+            Button("全部") {
+                viewModel.setTypeFilter(nil)
+            }
+            .buttonStyle(HopClipSoftButtonStyle(
+                isSolidPrimary: viewModel.selectedTypeFilter == nil,
+                isPill: true,
+                horizontalPadding: 10,
+                verticalPadding: 4
+            ))
+
+            Button("文本") {
+                viewModel.setTypeFilter(.text)
+            }
+            .buttonStyle(HopClipSoftButtonStyle(
+                isSolidPrimary: viewModel.selectedTypeFilter == .text,
+                isPill: true,
+                horizontalPadding: 10,
+                verticalPadding: 4
+            ))
+
+            Button("图片 (OCR)") {
+                viewModel.setTypeFilter(.image)
+            }
+            .buttonStyle(HopClipSoftButtonStyle(
+                isSolidPrimary: viewModel.selectedTypeFilter == .image,
+                isPill: true,
+                horizontalPadding: 10,
+                verticalPadding: 4
+            ))
+
+            Button("文件") {
+                viewModel.setTypeFilter(.file)
+            }
+            .buttonStyle(HopClipSoftButtonStyle(
+                isSolidPrimary: viewModel.selectedTypeFilter == .file,
+                isPill: true,
+                horizontalPadding: 10,
+                verticalPadding: 4
+            ))
+
+            Button {
+                viewModel.togglePinnedFilter()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: viewModel.pinnedFilterOnly ? "star.fill" : "star")
+                        .font(.system(size: 10.5))
+                    Text("置顶")
+                }
+            }
+            .buttonStyle(HopClipSoftButtonStyle(
+                isActive: viewModel.pinnedFilterOnly,
+                accentTint: HopClipSurface.pinAmber,
+                isPill: true,
+                horizontalPadding: 10,
+                verticalPadding: 4
+            ))
+
+            Rectangle()
+                .fill(HopClipSurface.hairlineBorder(for: colorScheme))
+                .frame(width: 1, height: 14)
+                .padding(.horizontal, 2)
+
+            // 时间范围下拉（方案 B 轻底细描边 + 原生 NSMenu）
+            HopClipNativeMenuButton(
+                entries: {
+                    var list: [NativeMenuEntry] = [
+                        NativeMenuEntry(title: "全部时间", isChecked: viewModel.selectedTimePreset == nil) {
+                            viewModel.setTimePreset(nil)
+                        },
+                        .separator
+                    ]
+                    for preset in TimeRangePreset.allCases {
+                        list.append(NativeMenuEntry(
+                            title: preset.displayName,
+                            isChecked: viewModel.selectedTimePreset == preset
+                        ) {
+                            viewModel.setTimePreset(preset)
+                        })
+                    }
+                    return list
+                },
+                placement: .below,
+                isActive: viewModel.selectedTimePreset != nil,
+                isPill: true,
+                horizontalPadding: 10,
+                verticalPadding: 4
+            ) {
+                HStack(spacing: 4) {
+                    Text(viewModel.selectedTimePreset.map { "时间: \($0.displayName)" } ?? "时间: 全部")
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .opacity(0.7)
+                }
+            }
+            .fixedSize()
+
+            // 来源应用下拉（方案 B 轻底细描边 + 原生 NSMenu）
+            HopClipNativeMenuButton(
+                entries: {
+                    var list: [NativeMenuEntry] = [
+                        NativeMenuEntry(title: "全部应用", isChecked: viewModel.selectedAppSource == nil) {
+                            viewModel.setAppSource(nil)
+                        }
+                    ]
+                    if !viewModel.availableAppSources.isEmpty {
+                        list.append(.separator)
+                        for source in viewModel.availableAppSources {
+                            list.append(NativeMenuEntry(
+                                title: source.appName,
+                                isChecked: viewModel.selectedAppSource?.bundleID == source.bundleID
+                            ) {
+                                viewModel.setAppSource(source)
+                            })
+                        }
+                    }
+                    return list
+                },
+                placement: .below,
+                isActive: viewModel.selectedAppSource != nil,
+                isPill: true,
+                horizontalPadding: 10,
+                verticalPadding: 4
+            ) {
+                HStack(spacing: 4) {
+                    Text(viewModel.selectedAppSource.map { "应用: \($0.appName)" } ?? "应用: 全部")
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .opacity(0.7)
+                }
+            }
+            .fixedSize()
+
+            Spacer(minLength: 4)
+
+            if viewModel.hasActiveFilters {
+                Button("重置") {
+                    viewModel.resetAllFilters()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(colorScheme == .dark ? HopClipSurface.brandBlueTextDark : HopClipSurface.brandBlueTextLight)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(HopClipSurface.subBarFill(for: colorScheme))
     }
 }

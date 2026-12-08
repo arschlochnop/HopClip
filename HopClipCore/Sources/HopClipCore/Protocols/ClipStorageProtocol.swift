@@ -8,8 +8,11 @@ public protocol ClipStorageProtocol: Sendable {
     /// 保存剪贴板条目（自动处理 SHA-256 去重、纯文本升级为富文本、超 1MB 文本截断落盘、图片缩略图与 apps 表更新）
     func save(_ draft: ClipDraft) async throws -> SaveClipResult
 
-    /// 按主键获取完整条目（供右侧预览区与粘贴服务使用）
+    /// 按主键获取完整条目（供粘贴服务使用）
     func fetchItem(id: Int64) async throws -> ClipItem?
+
+    /// 按主键获取预览用条目（在 SQLite 层通过 SUBSTR 截断 text_content，避免预览 1MB 大文本时整块读入内存）
+    func fetchPreviewItem(id: Int64, maxTextChars: Int) async throws -> ClipItem?
 
     /// 按 content_hash 查询条目
     func fetchItem(byHash hash: String) async throws -> ClipItem?
@@ -52,6 +55,12 @@ public protocol ClipStorageProtocol: Sendable {
 
     /// 以流式分批方式导出全部历史到 JSON 文件（仅含文本与元数据，blob 以相对路径引用，不占全量内存），返回导出条数
     func exportJSON(to fileURL: URL) async throws -> Int
+
+    /// 拉取待离线 OCR 识别的图片条目（按 id 倒序，优先处理最新截图）
+    func fetchPendingOCRImages(limit: Int) async throws -> [ClipItem]
+
+    /// 写入图片离线 OCR 结果并同步更新 FTS5 与 CJK 二元索引
+    func updateOCRResult(id: Int64, ocrText: String?, status: OCRStatus) async throws -> ClipItem?
 }
 
 public extension ClipStorageProtocol {

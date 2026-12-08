@@ -10,91 +10,20 @@ import SwiftUI
 @main
 struct HopClipApp: App {
     @NSApplicationDelegateAdaptor(HopClipAppDelegate.self) private var appDelegate
-    @ObservedObject private var appState = AppRuntimeState.shared
 
     var body: some Scene {
-        MenuBarExtra {
-            if let errorMessage = appState.initializationError {
-                Text("存储初始化失败：\(errorMessage)")
-                    .foregroundStyle(.secondary)
-            } else {
-                Button("打开剪贴板历史") {
-                    DispatchQueue.main.async {
-                        appState.showPanel()
-                    }
-                }
-
-                Divider()
-
-                Button(appState.isPaused ? "恢复记录" : "暂停记录") {
-                    appState.togglePause()
-                }
-
-                if !appState.isAccessibilityTrusted {
-                    Button("授予辅助功能权限…") {
-                        DispatchQueue.main.async {
-                            appState.showAccessibilityGuide()
-                        }
-                    }
-                }
-
-                Button("设置…") {
-                    DispatchQueue.main.async {
-                        appState.showSettings()
-                    }
-                }
-                .keyboardShortcut(",")
-
-                Divider()
-
-                Button("检查更新…") {
-                    DispatchQueue.main.async {
-                        appState.checkForUpdates()
-                    }
-                }
-
-                Button("关于 \(AppShellConfig.metadata.appName)") {
-                    DispatchQueue.main.async {
-                        appState.showAboutWindow()
-                    }
-                }
-
-                Button("反馈问题…") {
-                    DispatchQueue.main.async {
-                        appState.openFeedbackIssue()
-                    }
-                }
-
-                if let lastError = appState.lastMonitorError {
-                    Divider()
-                    Text("最近错误：\(lastError)")
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Divider()
-
-            Button("退出 \(AppShellConfig.metadata.appName)") {
-                appState.stop()
-                NSApplication.shared.terminate(nil)
-            }
-            .keyboardShortcut("q")
-        } label: {
-            if appState.isPaused {
-                Image(nsImage: MenuBarIconFactory.pausedClipboardIcon)
-                    .accessibilityLabel("HopClip（已暂停）")
-            } else {
-                Image(systemName: "doc.on.clipboard")
-                    .accessibilityLabel("HopClip")
-            }
+        // 使用原生 AppKit StatusBarController 托管菜单栏，避免 macOS 26 下 SwiftUI MenuBarExtra 触发 terminationOnRemoval
+        Settings {
+            EmptyView()
         }
     }
 }
 
-/// 负责在应用启动最早期执行防双开检测、静默开机判定以及唤醒监听
+/// 负责在应用启动最早期执行防双开检测、静默开机判定、菜单栏创建以及唤醒监听
 @MainActor
 final class HopClipAppDelegate: NSObject, NSApplicationDelegate {
     private let singleInstanceGuard = SingleInstanceGuard()
+    private var statusBarController: StatusBarController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let allowMultiple: Bool
@@ -119,13 +48,18 @@ final class HopClipAppDelegate: NSObject, NSApplicationDelegate {
             singleInstanceGuard: singleInstanceGuard
         )
 
-        // 4. 监听后续重复启动发来的唤醒请求（菜单栏应用直接唤出历史面板）
+        // 4. 创建原生状态栏图标与菜单
+        self.statusBarController = StatusBarController(appState: runtime)
+
+        // 5. 监听后续重复启动发来的唤醒请求（菜单栏应用直接唤出历史面板）
         singleInstanceGuard.observeActivationRequests { [weak runtime] in
             runtime?.showPanel()
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        statusBarController?.invalidate()
+        statusBarController = nil
         singleInstanceGuard.stopObserving()
         AppRuntimeState.shared.stop()
     }
@@ -435,7 +369,7 @@ final class AppRuntimeState: ObservableObject {
 }
 
 /// 生成菜单栏暂停态使用的带斜线模板图标（SF Symbols 未内置 doc.on.clipboard.slash）
-private enum MenuBarIconFactory {
+enum MenuBarIconFactory {
     static let pausedClipboardIcon: NSImage = {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in

@@ -28,6 +28,7 @@
 		100000170000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000180000000000000001 /* SettingsView.swift */; };
 		100000180000000000000001 /* SettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000190000000000000001 /* SettingsViewModel.swift */; };
 		100000210000000000000001 /* AppMetadataConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000200000000000000001 /* AppMetadataConfig.swift */; };
+		100000220000000000000001 /* StatusBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000210000000000000001 /* StatusBarController.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -51,6 +52,7 @@
 		200000180000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		200000190000000000000001 /* SettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModel.swift; sourceTree = "<group>"; };
 		200000200000000000000001 /* AppMetadataConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMetadataConfig.swift; sourceTree = "<group>"; };
+		200000210000000000000001 /* StatusBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarController.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -128,6 +130,7 @@
 			children = (
 				200000200000000000000001 /* AppMetadataConfig.swift */,
 				200000010000000000000001 /* HopClipApp.swift */,
+				200000210000000000000001 /* StatusBarController.swift */,
 				200000030000000000000001 /* Info.plist */,
 				200000040000000000000001 /* HopClip.entitlements */,
 			);
@@ -247,6 +250,7 @@
 				100000170000000000000001 /* SettingsView.swift in Sources */,
 				100000180000000000000001 /* SettingsViewModel.swift in Sources */,
 				100000210000000000000001 /* AppMetadataConfig.swift in Sources */,
+				100000220000000000000001 /* StatusBarController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

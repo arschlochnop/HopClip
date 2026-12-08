@@ -16,6 +16,8 @@ final class PanelController {
     private var localKeyMonitor: Any?
     private var globalClickMonitor: Any?
     private var resignKeyObserver: NSObjectProtocol?
+    /// 记录最近一次唤出时间，防止从状态栏菜单点击唤出时菜单收起瞬间的 didResignKey 误关面板
+    private var lastShownAt: TimeInterval = 0
 
     var isVisible: Bool {
         panel.isVisible
@@ -117,6 +119,7 @@ final class PanelController {
 
     /// 唤出面板：绝不激活 HopClip 应用，确保前台应用保持激活状态与焦点不丢失
     func show() {
+        lastShownAt = Date().timeIntervalSince1970
         viewModel.onPanelWillShow()
         panel.showAnimated()
         focusSearchField()
@@ -176,7 +179,7 @@ final class PanelController {
             }
         }
 
-        // 3. 面板失去 key 窗口状态（如通过 Command+Tab 切换应用）时关闭
+        // 3. 面板失去 key 窗口状态（如通过 Command+Tab 切换应用）时关闭（避开刚唤出 200ms 内的瞬态过渡）
         resignKeyObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification,
             object: panel,
@@ -184,6 +187,9 @@ final class PanelController {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.panel.isVisible else { return }
+                if Date().timeIntervalSince1970 - self.lastShownAt < 0.2 {
+                    return
+                }
                 self.hide()
             }
         }

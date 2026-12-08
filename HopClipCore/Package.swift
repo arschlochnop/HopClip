@@ -12,6 +12,10 @@ let package = Package(
         .library(
             name: "HopClipCore",
             targets: ["HopClipCore"]
+        ),
+        .executable(
+            name: "HopClipBenchmark",
+            targets: ["HopClipBenchmark"]
         )
     ],
     dependencies: [
@@ -21,6 +25,13 @@ let package = Package(
         .target(
             name: "HopClipCore",
             dependencies: [
+                .product(name: "GRDB", package: "GRDB.swift")
+            ]
+        ),
+        .executableTarget(
+            name: "HopClipBenchmark",
+            dependencies: [
+                "HopClipCore",
                 .product(name: "GRDB", package: "GRDB.swift")
             ]
         ),

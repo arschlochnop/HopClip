@@ -1,0 +1,511 @@
+// SQLiteClipStorage.swift
+// Storage 层 SQLite + BlobStore 实现（后台队列、SHA-256 去重、纯文本升级富文本、超 1MB 截断、Keyset 分页）
+
+import Foundation
+import GRDB
+
+/// 基于 GRDB DatabasePool 与 BlobStore 的剪贴板存储实现
+public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
+    private let databaseManager: DatabaseManager
+    private let blobStore: any BlobStoreProtocol
+    private let maxInlineTextBytes: Int
+
+    /// 初始化存储实现
+    /// - Parameters:
+    ///   - databaseManager: 数据库管理器（WAL 模式）
+    ///   - blobStore: 大对象与缩略图存储器
+    ///   - maxInlineTextBytes: 文本内联入库上限，默认 1MB（可在测试中覆盖）
+    public init(
+        databaseManager: DatabaseManager,
+        blobStore: any BlobStoreProtocol,
+        maxInlineTextBytes: Int = ContentProcessing.maxInlineTextBytes
+    ) {
+        self.databaseManager = databaseManager
+        self.blobStore = blobStore
+        self.maxInlineTextBytes = maxInlineTextBytes
+    }
+
+    // MARK: - 写入与去重
+
+    public func save(_ draft: ClipDraft) async throws -> SaveClipResult {
+        let hash = ContentProcessing.contentHash(for: draft.payload)
+
+        // 先做一次快速只读查重，避免重复图片/富文本在锁外做无谓的磁盘写入或缩略图生成
+        let existingHint = try await databaseManager.dbPool.read { db in
+            try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE content_hash = ?",
+                arguments: [hash]
+            )
+        }
+
+        let needsArtifactPreparation: Bool
+        if let existingHint {
+            if case .richText = draft.payload, existingHint.type == .text {
+                needsArtifactPreparation = true
+            } else {
+                needsArtifactPreparation = false
+            }
+        } else {
+            needsArtifactPreparation = true
+        }
+
+        let prepared: PreparedArtifact? = needsArtifactPreparation
+            ? try prepareWriteArtifact(for: draft, hash: hash)
+            : nil
+
+        // 数据库写入在 GRDB 后台串行写队列执行，绝不阻塞主线程
+        return try await databaseManager.dbPool.write { db in
+            // 1. 在写事务内再次按 content_hash 查重（防止并发竞态）
+            if let existing = try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE content_hash = ?",
+                arguments: [hash]
+            ) {
+                let effectivePrepared: PreparedArtifact?
+                if existing.type == .text, case .richText = draft.payload {
+                    effectivePrepared = try prepared ?? self.prepareWriteArtifact(for: draft, hash: hash)
+                } else {
+                    effectivePrepared = nil
+                }
+                return try self.handleDuplicate(
+                    db: db,
+                    existing: existing,
+                    draft: draft,
+                    prepared: effectivePrepared
+                )
+            }
+
+            // 2. 若写锁前刚被删除导致 prepared 为空，兜底构造产物
+            let artifact = try prepared ?? self.prepareWriteArtifact(for: draft, hash: hash)
+
+            // 3. 新记录插入 clips（自动触发 clips_ai 同步 clips_fts）
+            try db.execute(
+                sql: """
+                    INSERT INTO clips (
+                        type, text_content, preview_text, content_hash,
+                        source_bundle_id, source_app_name,
+                        created_at, last_used_at, use_count, is_pinned,
+                        byte_size, char_count, blob_path, rich_format,
+                        thumbnail_path, image_width, image_height
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                arguments: [
+                    artifact.type.rawValue,
+                    artifact.textContent,
+                    artifact.previewText,
+                    hash,
+                    draft.sourceBundleID,
+                    draft.sourceAppName,
+                    draft.timestamp,
+                    draft.timestamp,
+                    artifact.byteSize,
+                    artifact.charCount,
+                    artifact.blobPath,
+                    artifact.richFormat?.rawValue,
+                    artifact.thumbnailPath,
+                    artifact.imageWidth,
+                    artifact.imageHeight
+                ]
+            )
+            let insertedID = db.lastInsertedRowID
+
+            // 4. 记录去重来源应用到 apps 表（加速 app: 子串过滤）
+            try self.upsertAppSourceIfNeeded(
+                db: db,
+                bundleID: draft.sourceBundleID,
+                appName: draft.sourceAppName,
+                timestamp: draft.timestamp
+            )
+
+            let saved = try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE id = ?",
+                arguments: [insertedID]
+            )!
+            return SaveClipResult(item: saved, action: .inserted)
+        }
+    }
+
+    // MARK: - 读取与完整内容加载
+
+    public func fetchItem(id: Int64) async throws -> ClipItem? {
+        try await databaseManager.dbPool.read { db in
+            try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func fetchItem(byHash hash: String) async throws -> ClipItem? {
+        try await databaseManager.dbPool.read { db in
+            try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE content_hash = ?", arguments: [hash])
+        }
+    }
+
+    public func loadFullText(for item: ClipItem) async throws -> String? {
+        switch item.type {
+        case .text:
+            // 超 1MB 文本完整原文存在 blob_path 对应的 .txt 文件中
+            if let blobPath = item.blobPath {
+                let data = try blobStore.loadBlob(relativePath: blobPath)
+                return String(data: data, encoding: .utf8) ?? item.textContent
+            }
+            return item.textContent
+
+        case .richText:
+            // 若富文本纯文本部分也超过 1MB，会额外落盘同名 .txt 伴随文件
+            if item.isTextTruncatedInDatabase,
+               let fullTextPath = blobStore.existingBlobPath(hash: item.contentHash, fileExtension: "txt") {
+                let data = try blobStore.loadBlob(relativePath: fullTextPath)
+                return String(data: data, encoding: .utf8) ?? item.textContent
+            }
+            return item.textContent
+
+        case .file:
+            return item.textContent
+
+        case .image:
+            return nil
+        }
+    }
+
+    public func loadBlobData(for item: ClipItem) async throws -> Data? {
+        guard let blobPath = item.blobPath else {
+            return nil
+        }
+        return try blobStore.loadBlob(relativePath: blobPath)
+    }
+
+    // MARK: - Keyset 分页查询
+
+    public func fetchPage(limit: Int = 50, after cursor: KeysetCursor? = nil) async throws -> ClipPage {
+        let safeLimit = max(1, limit)
+        let fetchLimit = safeLimit + 1
+
+        return try await databaseManager.dbPool.read { db in
+            let rows: [ClipListItem]
+            if let cursor {
+                // 使用与 idx_clips_list_order(is_pinned DESC, last_used_at DESC, id DESC) 对齐的 Keyset 条件
+                let pinnedValue = cursor.isPinned ? 1 : 0
+                rows = try ClipListItem.fetchAll(
+                    db,
+                    sql: """
+                        SELECT \(ClipListItem.selectColumnSQL)
+                        FROM clips
+                        WHERE (is_pinned, last_used_at, id) < (?, ?, ?)
+                        ORDER BY is_pinned DESC, last_used_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                    arguments: [pinnedValue, cursor.lastUsedAt, cursor.id, fetchLimit]
+                )
+            } else {
+                rows = try ClipListItem.fetchAll(
+                    db,
+                    sql: """
+                        SELECT \(ClipListItem.selectColumnSQL)
+                        FROM clips
+                        ORDER BY is_pinned DESC, last_used_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                    arguments: [fetchLimit]
+                )
+            }
+
+            let hasMore = rows.count > safeLimit
+            let pageItems = hasMore ? Array(rows.prefix(safeLimit)) : rows
+            let nextCursor = hasMore ? pageItems.last?.keysetCursor : nil
+            return ClipPage(items: pageItems, nextCursor: nextCursor, hasMore: hasMore)
+        }
+    }
+
+    // MARK: - 更新与删除
+
+    public func markUsed(id: Int64, at timestamp: TimeInterval = Date().timeIntervalSince1970) async throws -> ClipItem? {
+        try await databaseManager.dbPool.write { db in
+            // 仅更新 last_used_at 与 use_count，不触发 clips_au (OF text_content)
+            try db.execute(
+                sql: """
+                    UPDATE clips
+                    SET last_used_at = ?, use_count = use_count + 1
+                    WHERE id = ?
+                    """,
+                arguments: [timestamp, id]
+            )
+            return try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func setPinned(id: Int64, isPinned: Bool) async throws -> ClipItem? {
+        try await databaseManager.dbPool.write { db in
+            // 仅更新 is_pinned，不触发 clips_au (OF text_content)
+            try db.execute(
+                sql: "UPDATE clips SET is_pinned = ? WHERE id = ?",
+                arguments: [isPinned ? 1 : 0, id]
+            )
+            return try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func delete(id: Int64) async throws -> Bool {
+        let deletedItem: ClipItem? = try await databaseManager.dbPool.write { db in
+            guard let item = try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE id = ?",
+                arguments: [id]
+            ) else {
+                return nil
+            }
+            // 删除主表记录（自动触发 clips_ad 清理 clips_fts）
+            try db.execute(sql: "DELETE FROM clips WHERE id = ?", arguments: [id])
+            return item
+        }
+
+        guard let item = deletedItem else {
+            return false
+        }
+
+        // 清理关联磁盘文件（content_hash 唯一，因此该记录对应的 blob/缩略图无其他引用）
+        if let blobPath = item.blobPath {
+            try? blobStore.deleteBlob(relativePath: blobPath)
+        }
+        if let thumbnailPath = item.thumbnailPath {
+            try? blobStore.deleteThumbnail(relativePath: thumbnailPath)
+        }
+        // 若曾是超 1MB 文本升级为富文本，一并清理伴随的 .txt 原文文件
+        if item.type == .richText,
+           let companionTextPath = blobStore.existingBlobPath(hash: item.contentHash, fileExtension: "txt") {
+            try? blobStore.deleteBlob(relativePath: companionTextPath)
+        }
+        return true
+    }
+
+    // MARK: - 统计、来源应用与 FTS5 检索基础能力
+
+    public func totalCount() async throws -> Int {
+        try await databaseManager.dbPool.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM clips") ?? 0
+        }
+    }
+
+    public func fetchAppSources() async throws -> [AppSource] {
+        try await databaseManager.dbPool.read { db in
+            try AppSource.fetchAll(db, sql: "SELECT bundle_id, app_name, last_seen_at FROM apps ORDER BY last_seen_at DESC")
+        }
+    }
+
+    public func searchFTSTrigram(term: String, limit: Int = 50) async throws -> [ClipListItem] {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let escaped = ContentProcessing.escapeFTS5Term(trimmed)
+        let safeLimit = max(1, limit)
+
+        return try await databaseManager.dbPool.read { db in
+            // 排序严格遵循规格：置顶优先 + last_used_at 倒序，不使用 bm25
+            try ClipListItem.fetchAll(
+                db,
+                sql: """
+                    SELECT c.id, c.type, c.preview_text, c.source_bundle_id, c.source_app_name,
+                           c.last_used_at, c.is_pinned, c.thumbnail_path, c.image_width, c.image_height
+                    FROM clips_fts f
+                    JOIN clips c ON c.id = f.rowid
+                    WHERE clips_fts MATCH ?
+                    ORDER BY c.is_pinned DESC, c.last_used_at DESC, c.id DESC
+                    LIMIT ?
+                    """,
+                arguments: [escaped, safeLimit]
+            )
+        }
+    }
+
+    // MARK: - 内部写入辅助
+
+    private struct PreparedArtifact {
+        let type: ClipType
+        let textContent: String?
+        let previewText: String
+        let byteSize: Int
+        let charCount: Int?
+        let blobPath: String?
+        let richFormat: RichTextFormat?
+        let thumbnailPath: String?
+        let imageWidth: Int?
+        let imageHeight: Int?
+    }
+
+    /// 预先完成磁盘大对象落盘、缩略图生成、超 1MB 截断与摘要构造（避免在 SQLite 写锁内做耗时的磁盘/图像编码）
+    private func prepareWriteArtifact(for draft: ClipDraft, hash: String) throws -> PreparedArtifact {
+        switch draft.payload {
+        case .text(let fullText):
+            let fullBytes = fullText.utf8.count
+            let charCount = fullText.count
+            let preview = ContentProcessing.makePreviewText(from: fullText)
+            let truncated = ContentProcessing.truncateUTF8(fullText, maxBytes: maxInlineTextBytes)
+
+            var blobPath: String?
+            if truncated.wasTruncated {
+                blobPath = try blobStore.saveBlob(
+                    data: Data(fullText.utf8),
+                    hash: hash,
+                    fileExtension: "txt"
+                )
+            }
+
+            return PreparedArtifact(
+                type: .text,
+                textContent: truncated.text,
+                previewText: preview,
+                byteSize: fullBytes,
+                charCount: charCount,
+                blobPath: blobPath,
+                richFormat: nil,
+                thumbnailPath: nil,
+                imageWidth: nil,
+                imageHeight: nil
+            )
+
+        case .richText(let plainText, let rawData, let format):
+            let charCount = plainText.count
+            let preview = ContentProcessing.makePreviewText(from: plainText)
+            let truncated = ContentProcessing.truncateUTF8(plainText, maxBytes: maxInlineTextBytes)
+
+            // 富文本原始 RTF/HTML 存入 blob
+            let richBlobPath = try blobStore.saveBlob(
+                data: rawData,
+                hash: hash,
+                fileExtension: format.fileExtension
+            )
+
+            // 若纯文本部分同样超过 1MB，额外部署伴随 .txt 原文供纯文本粘贴读取
+            if truncated.wasTruncated {
+                _ = try blobStore.saveBlob(
+                    data: Data(plainText.utf8),
+                    hash: hash,
+                    fileExtension: "txt"
+                )
+            }
+
+            return PreparedArtifact(
+                type: .richText,
+                textContent: truncated.text,
+                previewText: preview,
+                byteSize: rawData.count,
+                charCount: charCount,
+                blobPath: richBlobPath,
+                richFormat: format,
+                thumbnailPath: nil,
+                imageWidth: nil,
+                imageHeight: nil
+            )
+
+        case .image(let pngData, let width, let height):
+            let blobPath = try blobStore.saveBlob(data: pngData, hash: hash, fileExtension: "png")
+            let thumbnailPath = try blobStore.saveThumbnail(fromImageData: pngData, hash: hash)
+            let preview = ContentProcessing.makeImagePreviewText(width: width, height: height)
+
+            return PreparedArtifact(
+                type: .image,
+                textContent: nil,
+                previewText: preview,
+                byteSize: pngData.count,
+                charCount: nil,
+                blobPath: blobPath,
+                richFormat: nil,
+                thumbnailPath: thumbnailPath,
+                imageWidth: width,
+                imageHeight: height
+            )
+
+        case .files(let paths):
+            let textContent = ContentProcessing.normalizedFilePathsText(paths)
+            let preview = ContentProcessing.makeFilesPreviewText(paths: paths)
+            return PreparedArtifact(
+                type: .file,
+                textContent: textContent,
+                previewText: preview,
+                byteSize: textContent.utf8.count,
+                charCount: textContent.count,
+                blobPath: nil,
+                richFormat: nil,
+                thumbnailPath: nil,
+                imageWidth: nil,
+                imageHeight: nil
+            )
+        }
+    }
+
+    /// 处理 hash 去重命中逻辑：
+    /// - 永远不改 created_at、source_bundle_id、source_app_name 与 is_pinned
+    /// - 更新 last_used_at（排到普通列表最前）且 use_count + 1
+    /// - 若已有记录为纯文本，新记录为富文本，则升级为富文本并补存 RTF/HTML 元数据
+    private func handleDuplicate(
+        db: Database,
+        existing: ClipItem,
+        draft: ClipDraft,
+        prepared: PreparedArtifact?
+    ) throws -> SaveClipResult {
+        let shouldUpgradeToRichText = (existing.type == .text && prepared?.type == .richText)
+
+        if shouldUpgradeToRichText, let prepared {
+            try db.execute(
+                sql: """
+                    UPDATE clips
+                    SET type = ?,
+                        rich_format = ?,
+                        blob_path = ?,
+                        byte_size = ?,
+                        last_used_at = ?,
+                        use_count = use_count + 1
+                    WHERE id = ?
+                    """,
+                arguments: [
+                    ClipType.richText.rawValue,
+                    prepared.richFormat?.rawValue,
+                    prepared.blobPath,
+                    prepared.byteSize,
+                    draft.timestamp,
+                    existing.id
+                ]
+            )
+        } else {
+            try db.execute(
+                sql: """
+                    UPDATE clips
+                    SET last_used_at = ?,
+                        use_count = use_count + 1
+                    WHERE id = ?
+                    """,
+                arguments: [draft.timestamp, existing.id]
+            )
+        }
+
+        let updated = try ClipItem.fetchOne(
+            db,
+            sql: "SELECT * FROM clips WHERE id = ?",
+            arguments: [existing.id]
+        )!
+        return SaveClipResult(
+            item: updated,
+            action: shouldUpgradeToRichText ? .upgradedToRichText : .deduplicated
+        )
+    }
+
+    private func upsertAppSourceIfNeeded(
+        db: Database,
+        bundleID: String?,
+        appName: String?,
+        timestamp: TimeInterval
+    ) throws {
+        guard let bundleID, !bundleID.isEmpty else { return }
+        let resolvedName = (appName?.isEmpty == false) ? appName! : bundleID
+        try db.execute(
+            sql: """
+                INSERT INTO apps (bundle_id, app_name, last_seen_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(bundle_id) DO UPDATE SET
+                    app_name = excluded.app_name,
+                    last_seen_at = excluded.last_seen_at
+                """,
+            arguments: [bundleID, resolvedName, timestamp]
+        )
+    }
+}

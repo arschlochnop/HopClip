@@ -1,0 +1,43 @@
+// ClipStorageProtocol.swift
+// Storage 层核心协议，便于业务解耦与单元测试
+
+import Foundation
+
+/// 剪贴板历史持久化存储协议（所有异步操作均在后台队列执行，不阻塞主线程）
+public protocol ClipStorageProtocol: Sendable {
+    /// 保存剪贴板条目（自动处理 SHA-256 去重、纯文本升级为富文本、超 1MB 文本截断落盘、图片缩略图与 apps 表更新）
+    func save(_ draft: ClipDraft) async throws -> SaveClipResult
+
+    /// 按主键获取完整条目（供右侧预览区与粘贴服务使用）
+    func fetchItem(id: Int64) async throws -> ClipItem?
+
+    /// 按 content_hash 查询条目
+    func fetchItem(byHash hash: String) async throws -> ClipItem?
+
+    /// 读取完整纯文本（1MB 以内直接返回数据库文本；超过 1MB 时从 blobs/ 读取完整原文）
+    func loadFullText(for item: ClipItem) async throws -> String?
+
+    /// 读取条目的原始 blob 数据（富文本 RTF/HTML、图片 PNG 或超 1MB 文本）
+    func loadBlobData(for item: ClipItem) async throws -> Data?
+
+    /// Keyset 分页查询主列表（排序：is_pinned DESC, last_used_at DESC, id DESC；仅加载轻量摘要字段）
+    func fetchPage(limit: Int, after cursor: KeysetCursor?) async throws -> ClipPage
+
+    /// 标记条目被使用（例如从历史粘贴时更新 last_used_at 并使 use_count + 1）
+    func markUsed(id: Int64, at timestamp: TimeInterval) async throws -> ClipItem?
+
+    /// 设置或取消置顶状态（不触碰 text_content，因此不会触发 FTS5 索引重写）
+    func setPinned(id: Int64, isPinned: Bool) async throws -> ClipItem?
+
+    /// 删除单条记录，并清理关联的 blob 与缩略图文件
+    func delete(id: Int64) async throws -> Bool
+
+    /// 获取总条目数
+    func totalCount() async throws -> Int
+
+    /// 查询所有已记录的去重来源应用（供 app: 过滤使用）
+    func fetchAppSources() async throws -> [AppSource]
+
+    /// 基于 FTS5 trigram 虚拟表的子串搜索（>=3 字符），结果按置顶优先 + last_used_at 倒序返回
+    func searchFTSTrigram(term: String, limit: Int) async throws -> [ClipListItem]
+}

@@ -5,7 +5,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-DEV_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+if [[ -n "${DEVELOPER_DIR:-}" ]]; then
+  DEV_DIR="$DEVELOPER_DIR"
+elif [[ "$(xcode-select -p 2>/dev/null || true)" == *".app/Contents/Developer" ]]; then
+  DEV_DIR="$(xcode-select -p)"
+else
+  DEV_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
 ARCH="$(uname -m)"
 INFO_PLIST="HopClip/App/Info.plist"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")"
@@ -25,6 +31,7 @@ DEVELOPER_DIR="$DEV_DIR" xcodebuild \
   -project HopClip.xcodeproj \
   -scheme HopClip \
   -configuration Release \
+  -destination "platform=macOS,arch=${ARCH}" \
   -derivedDataPath "$DERIVED_DIR" \
   -clonedSourcePackagesDirPath "$SPM_DIR" \
   build

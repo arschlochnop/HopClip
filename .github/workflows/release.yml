@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish GitHub Release (macOS arm64)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Resolve release tag & verify version
+        id: meta
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' HopClip/App/Info.plist)"
+          if [[ "$TAG" != "v${PLIST_VERSION}" ]]; then
+            echo "::error::Tag (${TAG}) does not match CFBundleShortVersionString (v${PLIST_VERSION}) in HopClip/App/Info.plist"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${PLIST_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Show Xcode & Swift versions
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Run HopClipCore unit tests
+        working-directory: HopClipCore
+        run: swift test
+
+      - name: Package Release zip and SHA-256
+        run: ./scripts/package-release.sh
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          ZIP_PATH=".build/dist/HopClip-v${VERSION}-macOS-arm64.zip"
+          SHA_PATH="${ZIP_PATH}.sha256"
+          SHA_VALUE="$(awk '{print $1}' "$SHA_PATH")"
+
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<EOF
+          ## HopClip ${TAG}
+
+          原生 macOS（14+ / Apple Silicon）无限历史剪贴板管理器，支持永久本地存储与百万级全量毫秒搜索。
+
+          ### 安装说明
+          1. 下载下方 \`HopClip-v${VERSION}-macOS-arm64.zip\` 并解压。
+          2. 将 \`HopClip.app\` 拖入 \`/Applications\`（应用程序）目录后打开。
+          3. 首次启动请按引导在 **系统设置 → 隐私与安全性 → 辅助功能** 中授权，以支持自动粘贴（\`⌘V\`）。
+
+          ### 校验信息
+          - **SHA-256**: \`${SHA_VALUE}\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" "$SHA_PATH" --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" "$SHA_PATH" \
+              --title "HopClip ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              --generate-notes
+          fi

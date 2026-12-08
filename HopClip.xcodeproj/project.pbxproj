@@ -11,6 +11,8 @@
 		100000020000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000020000000000000001 /* Assets.xcassets */; };
 		100000030000000000000001 /* HopClipCore in Frameworks */ = {isa = PBXBuildFile; productRef = 700000010000000000000001 /* HopClipCore */; };
 		100000040000000000000001 /* KeyboardShortcuts in Frameworks */ = {isa = PBXBuildFile; productRef = 700000030000000000000001 /* KeyboardShortcuts */; };
+		100000190000000000000001 /* MacAppShell in Frameworks */ = {isa = PBXBuildFile; productRef = 700000050000000000000001 /* MacAppShell */; };
+		100000200000000000000001 /* MacAppShellCore in Frameworks */ = {isa = PBXBuildFile; productRef = 700000060000000000000001 /* MacAppShellCore */; };
 		100000050000000000000001 /* FloatingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000060000000000000001 /* FloatingPanel.swift */; };
 		100000060000000000000001 /* MediaCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000070000000000000001 /* MediaCache.swift */; };
 		100000070000000000000001 /* PanelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000080000000000000001 /* PanelController.swift */; };
@@ -25,6 +27,7 @@
 		100000160000000000000001 /* AccessibilityGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000170000000000000001 /* AccessibilityGuideView.swift */; };
 		100000170000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000180000000000000001 /* SettingsView.swift */; };
 		100000180000000000000001 /* SettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000190000000000000001 /* SettingsViewModel.swift */; };
+		100000210000000000000001 /* AppMetadataConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000200000000000000001 /* AppMetadataConfig.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -47,6 +50,7 @@
 		200000170000000000000001 /* AccessibilityGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityGuideView.swift; sourceTree = "<group>"; };
 		200000180000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		200000190000000000000001 /* SettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModel.swift; sourceTree = "<group>"; };
+		200000200000000000000001 /* AppMetadataConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMetadataConfig.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -56,6 +60,8 @@
 			files = (
 				100000030000000000000001 /* HopClipCore in Frameworks */,
 				100000040000000000000001 /* KeyboardShortcuts in Frameworks */,
+				100000190000000000000001 /* MacAppShell in Frameworks */,
+				100000200000000000000001 /* MacAppShellCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -120,6 +126,7 @@
 		400000030000000000000001 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				200000200000000000000001 /* AppMetadataConfig.swift */,
 				200000010000000000000001 /* HopClipApp.swift */,
 				200000030000000000000001 /* Info.plist */,
 				200000040000000000000001 /* HopClip.entitlements */,
@@ -162,6 +169,8 @@
 			packageProductDependencies = (
 				700000010000000000000001 /* HopClipCore */,
 				700000030000000000000001 /* KeyboardShortcuts */,
+				700000050000000000000001 /* MacAppShell */,
+				700000060000000000000001 /* MacAppShellCore */,
 			);
 			productName = HopClip;
 			productReference = 200000050000000000000001 /* HopClip.app */;
@@ -195,6 +204,7 @@
 			packageReferences = (
 				700000020000000000000001 /* XCLocalSwiftPackageReference "HopClipCore" */,
 				700000040000000000000001 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */,
+				700000070000000000000001 /* XCRemoteSwiftPackageReference "MacAppShell" */,
 			);
 			productRefGroup = 400000050000000000000001 /* Products */;
 			projectDirPath = "";
@@ -236,6 +246,7 @@
 				100000160000000000000001 /* AccessibilityGuideView.swift in Sources */,
 				100000170000000000000001 /* SettingsView.swift in Sources */,
 				100000180000000000000001 /* SettingsViewModel.swift in Sources */,
+				100000210000000000000001 /* AppMetadataConfig.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -367,6 +378,14 @@
 				minimumVersion = 2.0.0;
 			};
 		};
+		700000070000000000000001 /* XCRemoteSwiftPackageReference "MacAppShell" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/arschlochnop/MacAppShell.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -379,6 +398,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 700000040000000000000001 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */;
 			productName = KeyboardShortcuts;
+		};
+		700000050000000000000001 /* MacAppShell */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 700000070000000000000001 /* XCRemoteSwiftPackageReference "MacAppShell" */;
+			productName = MacAppShell;
+		};
+		700000060000000000000001 /* MacAppShellCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 700000070000000000000001 /* XCRemoteSwiftPackageReference "MacAppShell" */;
+			productName = MacAppShellCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

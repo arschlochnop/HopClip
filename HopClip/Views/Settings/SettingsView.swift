@@ -1,9 +1,11 @@
 // SettingsView.swift
-// 标准 macOS 设置窗口与控制器（顶部标签页：通用 / 隐私 / 存储，不做自定义皮肤）
+// 标准 macOS 设置窗口与控制器（顶部标签页：通用 / 隐私 / 存储 / 更新 / 关于，不做自定义皮肤）
 
 import AppKit
 import HopClipCore
 import KeyboardShortcuts
+import MacAppShell
+import MacAppShellCore
 import SwiftUI
 
 /// 管理单实例 macOS 标准设置窗口的控制器
@@ -30,7 +32,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         newWindow.title = "HopClip 设置"
         newWindow.styleMask = [.titled, .closable]
         newWindow.isReleasedWhenClosed = false
-        newWindow.setContentSize(NSSize(width: 520, height: 420))
+        newWindow.setContentSize(NSSize(width: 560, height: 470))
         newWindow.center()
         newWindow.delegate = self
 
@@ -48,7 +50,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 }
 
-/// 标准 macOS 顶部标签页设置主视图（SPEC 4.7）
+/// 标准 macOS 顶部标签页设置主视图（集成 MacAppShell 的开机自启、更新与关于/诊断组件）
 struct SettingsView: View {
     @ObservedObject var viewModel: SettingsViewModel
 
@@ -68,12 +70,22 @@ struct SettingsView: View {
                 .tabItem {
                     Label("存储", systemImage: "externaldrive")
                 }
+
+            UpdateSettingsView(updater: viewModel.updater)
+                .tabItem {
+                    Label("更新", systemImage: "arrow.triangle.2.circlepath")
+                }
+
+            AboutSettingsTab(viewModel: viewModel)
+                .tabItem {
+                    Label("关于", systemImage: "info.circle")
+                }
         }
-        .frame(width: 520, height: 420)
+        .frame(width: 560, height: 470)
     }
 }
 
-// MARK: - 1. 通用标签页（快捷键自定义、开机自启、辅助功能权限）
+// MARK: - 1. 通用标签页（快捷键自定义、MacAppShell 开机自启、辅助功能权限）
 
 private struct GeneralSettingsTab: View {
     @ObservedObject var viewModel: SettingsViewModel
@@ -85,16 +97,7 @@ private struct GeneralSettingsTab: View {
             }
 
             Section("启动") {
-                Toggle("登录 macOS 时自动启动 HopClip", isOn: Binding(
-                    get: { viewModel.launchAtLogin },
-                    set: { viewModel.setLaunchAtLogin($0) }
-                ))
-
-                if let message = viewModel.launchAtLoginMessage {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                LaunchAtLoginToggle("登录 macOS 时自动启动 HopClip", controller: viewModel.launchAtLoginController)
             }
 
             Section("辅助功能权限") {
@@ -325,6 +328,44 @@ private struct StorageSettingsTab: View {
 
     private func formatBytes(_ bytes: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
+    }
+}
+
+// MARK: - 5. 关于与诊断标签页（MacAppShell AboutView + DiagnosticsButtonsView）
+
+private struct AboutSettingsTab: View {
+    @ObservedObject var viewModel: SettingsViewModel
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                AboutView(
+                    metadata: AppShellConfig.metadata,
+                    extraDiagnostics: viewModel.extraDiagnostics,
+                    onCheckForUpdates: {
+                        Task {
+                            await viewModel.updater.check(userInitiated: true, presentAlert: true)
+                        }
+                    }
+                )
+
+                Divider()
+                    .padding(.horizontal, 28)
+
+                VStack(spacing: 8) {
+                    Text("支持与诊断（不包含任何剪贴板内容）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    DiagnosticsButtonsView(
+                        metadata: AppShellConfig.metadata,
+                        extraFields: viewModel.extraDiagnostics
+                    )
+                }
+                .padding(.bottom, 16)
+            }
+            .frame(maxWidth: .infinity)
+        }
     }
 }
 

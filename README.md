@@ -22,6 +22,7 @@
 - 外部依赖（通过 Swift Package Manager 自动拉取）：
   - `GRDB.swift`
   - `KeyboardShortcuts`
+  - `MacAppShell`（防双开、GitHub Releases 自动更新、关于窗口、开机自启与诊断反馈）
 
 ---
 
@@ -93,6 +94,13 @@ xcodebuild \
 
 cp -R .build/xcode/Build/Products/Release/HopClip.app /Applications/
 open /Applications/HopClip.app
+```
+
+如需直接构建 Release 包、校验代码签名并产出 GitHub Releases 所需的 `.zip` 与 `.sha256` 文件：
+
+```bash
+./scripts/package-release.sh
+# 产物位于 .build/dist/HopClip-v<version>-macOS-<arch>.zip 及同名 .sha256
 ```
 
 也可以直接用 Xcode 打开 `HopClip.xcodeproj` 后点击 Run（`⌘R`）。

@@ -1,13 +1,16 @@
 // HopClipApp.swift
-// HopClip 菜单栏应用入口（阶段 6：完整菜单栏菜单、标准设置窗口与可选清理策略调度）
+// HopClip 菜单栏应用入口（接入 MacAppShell：防双开、GitHub Releases 更新、关于窗口、开机自启与诊断反馈）
 
 import AppKit
-import SwiftUI
 import HopClipCore
+import MacAppShell
+import MacAppShellCore
+import SwiftUI
 
 @main
 struct HopClipApp: App {
-    @StateObject private var appState = AppRuntimeState()
+    @NSApplicationDelegateAdaptor(HopClipAppDelegate.self) private var appDelegate
+    @ObservedObject private var appState = AppRuntimeState.shared
 
     var body: some Scene {
         MenuBarExtra {
@@ -42,7 +45,28 @@ struct HopClipApp: App {
                 }
                 .keyboardShortcut(",")
 
+                Divider()
+
+                Button("检查更新…") {
+                    DispatchQueue.main.async {
+                        appState.checkForUpdates()
+                    }
+                }
+
+                Button("关于 \(AppShellConfig.metadata.appName)") {
+                    DispatchQueue.main.async {
+                        appState.showAboutWindow()
+                    }
+                }
+
+                Button("反馈问题…") {
+                    DispatchQueue.main.async {
+                        appState.openFeedbackIssue()
+                    }
+                }
+
                 if let lastError = appState.lastMonitorError {
+                    Divider()
                     Text("最近错误：\(lastError)")
                         .foregroundStyle(.secondary)
                 }
@@ -50,7 +74,7 @@ struct HopClipApp: App {
 
             Divider()
 
-            Button("退出 HopClip") {
+            Button("退出 \(AppShellConfig.metadata.appName)") {
                 appState.stop()
                 NSApplication.shared.terminate(nil)
             }
@@ -67,9 +91,51 @@ struct HopClipApp: App {
     }
 }
 
-/// 负责应用启动时组装核心层、历史面板、权限引导窗、设置窗口与可选清理定时任务
+/// 负责在应用启动最早期执行防双开检测、静默开机判定以及唤醒监听
+@MainActor
+final class HopClipAppDelegate: NSObject, NSApplicationDelegate {
+    private let singleInstanceGuard = SingleInstanceGuard()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let allowMultiple: Bool
+        #if DEBUG
+        allowMultiple = CommandLine.arguments.contains("--allow-multiple")
+        #else
+        allowMultiple = false
+        #endif
+
+        // 1. 防双开：若已有实例运行，通知旧实例唤起后立即退出，避免重复打开数据库与冲突快捷键
+        if !allowMultiple, singleInstanceGuard.terminateIfDuplicate() {
+            return
+        }
+
+        // 2. 检测是否为开机自启静默拉起（若是则跳过首次权限引导弹窗，避免打断登录流程）
+        let launchedAsLoginItem = LaunchAtLoginController.isLaunchedAsLoginItem()
+
+        // 3. 初始化应用核心运行时与 MacAppShell 更新/关于模块
+        let runtime = AppRuntimeState.shared
+        runtime.bootstrap(
+            launchedAsLoginItem: launchedAsLoginItem,
+            singleInstanceGuard: singleInstanceGuard
+        )
+
+        // 4. 监听后续重复启动发来的唤醒请求（菜单栏应用直接唤出历史面板）
+        singleInstanceGuard.observeActivationRequests { [weak runtime] in
+            runtime?.showPanel()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        singleInstanceGuard.stopObserving()
+        AppRuntimeState.shared.stop()
+    }
+}
+
+/// 负责应用启动时组装核心层、历史面板、权限引导窗、设置窗口以及 MacAppShell 基础设施
 @MainActor
 final class AppRuntimeState: ObservableObject {
+    static let shared = AppRuntimeState()
+
     private static let hasShownAccessibilityGuideKey = "com.hopclip.hasShownAccessibilityGuide"
 
     @Published private(set) var initializationError: String?
@@ -86,14 +152,34 @@ final class AppRuntimeState: ObservableObject {
     private(set) var pasteService: PasteService?
     private(set) var panelController: PanelController?
 
+    let launchAtLoginController = LaunchAtLoginController()
+    let updater = GitHubUpdateChecker(metadata: AppShellConfig.metadata)
+
     private let accessibilityChecker = AccessibilityChecker()
     private var accessibilityGuideController: AccessibilityGuideWindowController?
     private var settingsWindowController: SettingsWindowController?
+    private var aboutWindowController: AboutWindowController?
     private var retentionTimer: Timer?
     private var dataDirectoryURL: URL?
+    private var lastKnownClipCount: Int?
+    private var isBootstrapped = false
 
-    init() {
+    private init() {
         self.isAccessibilityTrusted = accessibilityChecker.isTrusted
+    }
+
+    func bootstrap(
+        launchedAsLoginItem: Bool,
+        singleInstanceGuard: SingleInstanceGuard
+    ) {
+        guard !isBootstrapped else { return }
+        isBootstrapped = true
+
+        // 关键联动：在线更新重启前停止防双开监听并有序收尾，防止新版本被误拦截
+        updater.onBeforeTerminate = { [weak self, weak singleInstanceGuard] in
+            singleInstanceGuard?.stopObserving()
+            self?.stop()
+        }
 
         do {
             let paths = try StoragePaths.defaultPaths()
@@ -112,6 +198,11 @@ final class AppRuntimeState: ObservableObject {
                 pasteboard: SystemPasteboardReader(),
                 appProvider: SystemFrontmostApplicationProvider(),
                 ignoredApps: ignoredApps,
+                onSaved: { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.refreshClipCountSnapshot()
+                    }
+                },
                 onError: { [weak self] error in
                     Task { @MainActor [weak self] in
                         self?.lastMonitorError = error.localizedDescription
@@ -145,12 +236,19 @@ final class AppRuntimeState: ObservableObject {
             self.panelController = controller
 
             monitor.start()
+            refreshClipCountSnapshot()
             scheduleRetentionCleanup()
-            checkAccessibilityOnFirstLaunch()
+            updater.startScheduledChecks()
+
+            if !launchedAsLoginItem {
+                checkAccessibilityOnFirstLaunch()
+            }
         } catch {
             self.initializationError = error.localizedDescription
         }
     }
+
+    // MARK: - 面板、设置、关于、更新与反馈入口
 
     func showPanel() {
         refreshAccessibilityStatus()
@@ -171,7 +269,12 @@ final class AppRuntimeState: ObservableObject {
                 ignoredAppsStore: ignoredApps,
                 retentionPolicyStore: retentionStore,
                 accessibilityChecker: accessibilityChecker,
+                launchAtLoginController: launchAtLoginController,
+                updater: updater,
                 dataDirectoryURL: dataDir,
+                extraDiagnostics: { [weak self] in
+                    self?.makeDiagnosticFields() ?? []
+                },
                 onAccessibilityTrustChanged: { [weak self] trusted in
                     self?.isAccessibilityTrusted = trusted
                 }
@@ -179,6 +282,34 @@ final class AppRuntimeState: ObservableObject {
             settingsWindowController = SettingsWindowController(viewModel: vm)
         }
         settingsWindowController?.show()
+    }
+
+    func showAboutWindow() {
+        if aboutWindowController == nil {
+            aboutWindowController = AboutWindowController(
+                metadata: AppShellConfig.metadata,
+                extraDiagnostics: { [weak self] in
+                    self?.makeDiagnosticFields() ?? []
+                },
+                onCheckForUpdates: { [weak self] in
+                    self?.checkForUpdates()
+                }
+            )
+        }
+        aboutWindowController?.showWindow()
+    }
+
+    func checkForUpdates() {
+        Task {
+            await updater.check(userInitiated: true, presentAlert: true)
+        }
+    }
+
+    func openFeedbackIssue() {
+        DiagnosticsReporter.openGitHubIssue(
+            metadata: AppShellConfig.metadata,
+            extraFields: makeDiagnosticFields()
+        )
     }
 
     func showAccessibilityGuide() {
@@ -205,6 +336,7 @@ final class AppRuntimeState: ObservableObject {
     }
 
     func stop() {
+        updater.stopScheduledChecks()
         retentionTimer?.invalidate()
         retentionTimer = nil
         settingsWindowController?.close()
@@ -213,7 +345,55 @@ final class AppRuntimeState: ObservableObject {
         clipboardMonitor?.stop()
     }
 
-    /// 启动时与每小时在后台按需执行一次可选清理策略（默认关闭时直接空转返回）
+    // MARK: - 诊断信息（严格脱敏，不包含任何剪贴板历史内容或敏感路径）
+
+    func makeDiagnosticFields() -> [DiagnosticsField] {
+        var fields: [DiagnosticsField] = [
+            DiagnosticsField(
+                label: "Accessibility",
+                value: accessibilityChecker.isTrusted ? "Granted" : "Not Granted"
+            ),
+            DiagnosticsField(
+                label: "Clipboard Monitor",
+                value: isPaused ? "Paused" : "Active"
+            ),
+            DiagnosticsField(
+                label: "Ignored Apps Count",
+                value: "\(ignoredAppsStore?.bundleIDs.count ?? 0)"
+            )
+        ]
+
+        if let policy = retentionPolicyStore?.policy {
+            let policyDesc: String
+            if !policy.isEnabled {
+                policyDesc = "Disabled (Permanent)"
+            } else {
+                var parts: [String] = []
+                if let days = policy.maxAgeDays { parts.append("maxAge=\(days)d") }
+                if let maxCount = policy.maxItemCount { parts.append("maxItems=\(maxCount)") }
+                policyDesc = parts.joined(separator: ", ")
+            }
+            fields.append(DiagnosticsField(label: "Retention Policy", value: policyDesc))
+        }
+
+        if let count = lastKnownClipCount {
+            fields.append(DiagnosticsField(label: "Stored Clips", value: "\(count)"))
+        }
+
+        return fields
+    }
+
+    // MARK: - 内部维护任务
+
+    private func refreshClipCountSnapshot() {
+        guard let storage = clipStorage else { return }
+        Task { [weak self] in
+            if let count = try? await storage.totalCount() {
+                self?.lastKnownClipCount = count
+            }
+        }
+    }
+
     private func scheduleRetentionCleanup() {
         runRetentionCleanupIfEnabled()
 

@@ -1,5 +1,5 @@
 {
-  "originHash" : "8b57561004aebef8eccfd0f434d3179d328fb6721e4143d58e4de58da9ff9efb",
+  "originHash" : "c48349cecfc323a9dd49abcef167d01304c5835f46f353bcc57e0c8ba04e07e6",
   "pins" : [
     {
       "identity" : "grdb.swift",
@@ -17,6 +17,15 @@
       "state" : {
         "revision" : "1aef85578fdd4f9eaeeb8d53b7b4fc31bf08fe27",
         "version" : "2.4.0"
+      }
+    },
+    {
+      "identity" : "macappshell",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/arschlochnop/MacAppShell.git",
+      "state" : {
+        "revision" : "eb9f456b99467f2e9d312c929f81a7fa22569ee6",
+        "version" : "1.0.0"
       }
     }
   ],

@@ -1,10 +1,11 @@
 // SettingsViewModel.swift
-// 设置窗口状态管理：开机自启（SMAppService）、忽略应用列表、存储统计、可选清理策略、流式 JSON 导出与清空历史
+// 设置窗口状态管理：开机自启（MacAppShell LaunchAtLoginController）、忽略应用列表、存储统计、可选清理策略、流式 JSON 导出、清空历史与更新/诊断桥接
 
 import AppKit
 import Foundation
 import HopClipCore
-import ServiceManagement
+import MacAppShell
+import MacAppShellCore
 import UniformTypeIdentifiers
 
 /// 设置窗口共享视图模型
@@ -19,10 +20,12 @@ final class SettingsViewModel: ObservableObject {
     private let dataDirectoryURL: URL
     private let onAccessibilityTrustChanged: (Bool) -> Void
 
-    // MARK: - 通用（开机自启 & 权限）
+    let launchAtLoginController: LaunchAtLoginController
+    let updater: GitHubUpdateChecker
+    let extraDiagnostics: () -> [DiagnosticsField]
 
-    @Published var launchAtLogin: Bool = false
-    @Published private(set) var launchAtLoginMessage: String?
+    // MARK: - 通用（权限）
+
     @Published private(set) var isAccessibilityTrusted: Bool = false
 
     // MARK: - 隐私（忽略应用列表）
@@ -58,14 +61,20 @@ final class SettingsViewModel: ObservableObject {
         ignoredAppsStore: IgnoredAppsStore,
         retentionPolicyStore: RetentionPolicyStore,
         accessibilityChecker: any AccessibilityChecking,
+        launchAtLoginController: LaunchAtLoginController,
+        updater: GitHubUpdateChecker,
         dataDirectoryURL: URL,
+        extraDiagnostics: @escaping () -> [DiagnosticsField],
         onAccessibilityTrustChanged: @escaping (Bool) -> Void
     ) {
         self.storage = storage
         self.ignoredAppsStore = ignoredAppsStore
         self.retentionPolicyStore = retentionPolicyStore
         self.accessibilityChecker = accessibilityChecker
+        self.launchAtLoginController = launchAtLoginController
+        self.updater = updater
         self.dataDirectoryURL = dataDirectoryURL
+        self.extraDiagnostics = extraDiagnostics
         self.onAccessibilityTrustChanged = onAccessibilityTrustChanged
 
         let currentPolicy = retentionPolicyStore.policy
@@ -87,42 +96,10 @@ final class SettingsViewModel: ObservableObject {
     // MARK: - 刷新状态
 
     func refreshAllStatus() {
-        refreshLaunchAtLoginStatus()
+        launchAtLoginController.refresh()
         refreshAccessibilityStatus()
         ignoredBundleIDs = ignoredAppsStore.bundleIDs
         refreshStats()
-    }
-
-    func refreshLaunchAtLoginStatus() {
-        let status = SMAppService.mainApp.status
-        switch status {
-        case .enabled:
-            launchAtLogin = true
-            launchAtLoginMessage = nil
-        case .requiresApproval:
-            launchAtLogin = true
-            launchAtLoginMessage = "请在「系统设置 → 通用 → 登录项」中允许 HopClip。"
-        case .notRegistered, .notFound:
-            launchAtLogin = false
-            launchAtLoginMessage = nil
-        @unknown default:
-            launchAtLogin = false
-            launchAtLoginMessage = nil
-        }
-    }
-
-    func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-            refreshLaunchAtLoginStatus()
-        } catch {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-            launchAtLoginMessage = "更新开机自启失败：\(error.localizedDescription)（本地调试构建需将 App 放入 /Applications 或完成签名后生效）"
-        }
     }
 
     func refreshAccessibilityStatus() {
@@ -185,7 +162,6 @@ final class SettingsViewModel: ObservableObject {
             }
             return appURL.deletingPathExtension().lastPathComponent
         }
-        // 常见默认忽略应用的中文友好名称兜底
         switch bundleID.lowercased() {
         case "com.1password.1password": return "1Password"
         case "com.agilebits.onepassword7": return "1Password 7"

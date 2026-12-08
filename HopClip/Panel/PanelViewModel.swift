@@ -133,6 +133,7 @@ final class PanelViewModel: ObservableObject {
     /// 面板即将唤出：重置搜索词并立即拉取最新第一页 50 条与异步总数
     func onPanelWillShow() {
         isPanelVisible = true
+        PointerHoverGate.shared.syncCurrentLocation()
         searchDebounceTask?.cancel()
         clearPreviewCache()
         if !searchText.isEmpty {
@@ -291,6 +292,8 @@ final class PanelViewModel: ObservableObject {
 
         let targetIndex = max(0, min(items.count - 1, currentIndex + delta))
         let targetItem = items[targetIndex]
+        // 键盘导航时记录当前鼠标静止坐标，避免列表滚动穿过静止光标时触发 hover 抢回选中项
+        PointerHoverGate.shared.syncCurrentLocation()
         select(id: targetItem.id, fromKeyboard: true)
 
         if delta > 0 && targetIndex >= max(0, items.count - 10) {

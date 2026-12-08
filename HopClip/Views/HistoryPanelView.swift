@@ -396,8 +396,6 @@ struct HistoryPanelView: View {
         .overlay {
             if let overlay = viewModel.activeOverlay {
                 ZStack {
-                    OverlayArrowCursorView()
-
                     Color.black.opacity(colorScheme == .dark ? 0.36 : 0.18)
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -425,6 +423,10 @@ struct HistoryPanelView: View {
                             }
                         )
                     }
+
+                    // 置于浮层最顶层（hitTest 返回 nil 不拦截点击），使用 .activeAlways 跟踪区在非激活面板内精确控制箭头 / 输入光标
+                    OverlayArrowCursorView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -642,7 +644,7 @@ private struct FilterBarView: View {
     }
 }
 
-// MARK: - 浮层默认箭头光标重置层（防止底层 AppKit 文本视图残留 I-Beam 光标）
+// MARK: - 浮层默认箭头光标重置层（在 .nonactivatingPanel 内使用 .activeAlways 追踪区精准区分输入框与按钮区域）
 
 private struct OverlayArrowCursorView: NSViewRepresentable {
     func makeNSView(context: Context) -> ArrowCursorNSView {
@@ -650,20 +652,80 @@ private struct OverlayArrowCursorView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: ArrowCursorNSView, context: Context) {
-        nsView.window?.invalidateCursorRects(for: nsView)
+        nsView.refreshCursorNow()
     }
 
     final class ArrowCursorNSView: NSView {
+        private var trackingArea: NSTrackingArea?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window != nil {
-                NSCursor.arrow.set()
-                window?.invalidateCursorRects(for: self)
+                DispatchQueue.main.async { [weak self] in
+                    self?.refreshCursorNow()
+                }
             }
         }
 
-        override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .arrow)
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let existing = trackingArea {
+                removeTrackingArea(existing)
+            }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            refreshCursorNow()
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            refreshCursorNow()
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            refreshCursorNow()
+        }
+
+        func refreshCursorNow() {
+            guard let window, let contentView = window.contentView else {
+                NSCursor.arrow.set()
+                return
+            }
+            let windowPoint = window.mouseLocationOutsideOfEventStream
+            let contentPoint = contentView.convert(windowPoint, from: nil)
+            guard contentView.bounds.contains(contentPoint) else {
+                return
+            }
+            let hitView = contentView.hitTest(windowPoint)
+            if isEditableTextInput(hitView) {
+                NSCursor.iBeam.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+
+        private func isEditableTextInput(_ view: NSView?) -> Bool {
+            var current = view
+            var depth = 0
+            while let v = current, depth < 4 {
+                if let tv = v as? NSTextView, tv.isEditable {
+                    return true
+                }
+                if let tf = v as? NSTextField, tf.isEditable {
+                    return true
+                }
+                current = v.superview
+                depth += 1
+            }
+            return false
         }
 
         // 绝不拦截鼠标点击，让所有点击事件完整透传给 SwiftUI 遮罩与浮层按钮

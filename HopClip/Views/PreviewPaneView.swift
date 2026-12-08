@@ -367,23 +367,15 @@ struct PreviewPaneView: View {
 
 // MARK: - 可被浮层遮挡的 AppKit 滚动/文本视图（防止底层 I-Beam 光标穿透到管理标签/别名弹窗）
 
-private final class OccludableScrollView: NSScrollView {
+private final class OccludableClipView: NSClipView {
     var isOccludedByOverlay: Bool = false {
         didSet {
             guard oldValue != isOccludedByOverlay else { return }
-            documentCursor = isOccludedByOverlay ? .arrow : .iBeam
+            documentCursor = isOccludedByOverlay ? nil : .iBeam
             if isOccludedByOverlay {
                 discardCursorRects()
-                NSCursor.arrow.set()
             }
             window?.invalidateCursorRects(for: self)
-            window?.invalidateCursorRects(for: contentView)
-            DispatchQueue.main.async { [weak self] in
-                self?.window?.resetCursorRects()
-                if self?.isOccludedByOverlay == true {
-                    NSCursor.arrow.set()
-                }
-            }
         }
     }
 
@@ -411,13 +403,81 @@ private final class OccludableScrollView: NSScrollView {
     }
 }
 
+private final class OccludableScrollView: NSScrollView {
+    var isOccludedByOverlay: Bool = false {
+        didSet {
+            guard oldValue != isOccludedByOverlay else { return }
+            (contentView as? OccludableClipView)?.isOccludedByOverlay = isOccludedByOverlay
+            documentCursor = isOccludedByOverlay ? nil : .iBeam
+            if isOccludedByOverlay {
+                discardCursorRects()
+                NSCursor.arrow.set()
+            }
+            window?.invalidateCursorRects(for: self)
+            window?.invalidateCursorRects(for: contentView)
+            DispatchQueue.main.async { [weak self] in
+                self?.window?.resetCursorRects()
+                if self?.isOccludedByOverlay == true {
+                    NSCursor.arrow.set()
+                }
+            }
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let clipView = OccludableClipView(frame: NSRect(origin: .zero, size: frameRect.size))
+        clipView.drawsBackground = false
+        clipView.autoresizingMask = [.width, .height]
+        contentView = clipView
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    override func resetCursorRects() {
+        if isOccludedByOverlay {
+            discardCursorRects()
+            return
+        }
+        super.resetCursorRects()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isOccludedByOverlay {
+            NSCursor.arrow.set()
+            return
+        }
+        super.cursorUpdate(with: event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if isOccludedByOverlay {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+}
+
 private final class OccludableNSTextView: NSTextView {
+    var shouldAllowSelection: Bool = true
+    var shouldAllowEditing: Bool = false
+
     var isOccludedByOverlay: Bool = false {
         didSet {
             guard oldValue != isOccludedByOverlay else { return }
             if isOccludedByOverlay {
+                if window?.firstResponder === self {
+                    window?.makeFirstResponder(nil)
+                }
+                isEditable = false
+                isSelectable = false
                 discardCursorRects()
                 NSCursor.arrow.set()
+            } else {
+                isSelectable = shouldAllowSelection
+                isEditable = shouldAllowEditing
             }
             window?.invalidateCursorRects(for: self)
         }
@@ -437,6 +497,13 @@ private final class OccludableNSTextView: NSTextView {
             return
         }
         super.cursorUpdate(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if isOccludedByOverlay {
+            return
+        }
+        super.mouseMoved(with: event)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -466,6 +533,8 @@ private struct FastPreviewTextView: NSViewRepresentable {
         scrollView.scrollerStyle = .overlay
 
         let textView = OccludableNSTextView()
+        textView.shouldAllowSelection = true
+        textView.shouldAllowEditing = false
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = true
@@ -543,6 +612,8 @@ private struct EditablePreviewTextView: NSViewRepresentable {
         scrollView.scrollerStyle = .overlay
 
         let textView = OccludableNSTextView()
+        textView.shouldAllowSelection = true
+        textView.shouldAllowEditing = true
         textView.isEditable = true
         textView.isSelectable = true
         textView.isRichText = false

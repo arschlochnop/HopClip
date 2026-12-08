@@ -142,6 +142,13 @@ private final class OccludableSearchTextField: NSTextField {
         super.cursorUpdate(with: event)
     }
 
+    override func mouseMoved(with event: NSEvent) {
+        if isOccludedByOverlay {
+            return
+        }
+        super.mouseMoved(with: event)
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         if isOccludedByOverlay {
             return nil

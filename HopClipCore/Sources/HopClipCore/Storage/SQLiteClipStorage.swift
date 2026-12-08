@@ -354,6 +354,305 @@ public final class SQLiteClipStorage: ClipStorageProtocol, Sendable {
         }
     }
 
+    // MARK: - v0.3.0 别名 / 专属热键 / 标签 / 就地编辑
+
+    public func updateAliasAndShortcut(
+        id: Int64,
+        title: String?,
+        pinShortcut: String?
+    ) async throws -> ClipItem? {
+        let normalizedTitle: String? = {
+            guard let raw = title?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            return String(raw.prefix(120))
+        }()
+
+        let normalizedShortcut: String? = {
+            guard let raw = pinShortcut?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let first = raw.first,
+                  first.isASCII && (first.isLetter || first.isNumber) else {
+                return nil
+            }
+            return String(first).uppercased()
+        }()
+
+        return try await databaseManager.dbPool.write { db in
+            guard let existing = try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE id = ?",
+                arguments: [id]
+            ) else {
+                return nil
+            }
+
+            // 若设置了专属单键，先清除可能占用同一热键的其他条目，并确保当前条目置顶
+            if let shortcut = normalizedShortcut {
+                try db.execute(
+                    sql: "UPDATE clips SET pin_shortcut = NULL WHERE pin_shortcut = ? AND id != ?",
+                    arguments: [shortcut, id]
+                )
+            }
+
+            let nextPinned = normalizedShortcut != nil ? true : existing.isPinned
+            try db.execute(
+                sql: "UPDATE clips SET title = ?, pin_shortcut = ?, is_pinned = ? WHERE id = ?",
+                arguments: [normalizedTitle, normalizedShortcut, nextPinned ? 1 : 0, id]
+            )
+
+            try self.refreshCJKBigramIndex(
+                db: db,
+                id: id,
+                title: normalizedTitle,
+                textContent: existing.textContent,
+                ocrText: existing.ocrText
+            )
+
+            return try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func fetchItem(byPinShortcut shortcut: String) async throws -> ClipItem? {
+        let trimmed = shortcut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first, first.isASCII && (first.isLetter || first.isNumber) else {
+            return nil
+        }
+        let normalized = String(first).uppercased()
+        return try await databaseManager.dbPool.read { db in
+            try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE pin_shortcut = ? AND is_pinned = 1 LIMIT 1",
+                arguments: [normalized]
+            )
+        }
+    }
+
+    public func fetchAllTags() async throws -> [ClipTag] {
+        try await databaseManager.dbPool.read { db in
+            try ClipTag.fetchAll(
+                db,
+                sql: "SELECT * FROM tags ORDER BY sort_order ASC, LOWER(name) ASC, id ASC"
+            )
+        }
+    }
+
+    public func createTag(name: String, colorHex: String) async throws -> ClipTag {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = trimmed.isEmpty ? "未命名标签" : String(trimmed.prefix(40))
+        let safeColor = colorHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ClipTag.presetColors[0]
+            : colorHex
+        let now = Date().timeIntervalSince1970
+
+        return try await databaseManager.dbPool.write { db in
+            if let existing = try ClipTag.fetchOne(
+                db,
+                sql: "SELECT * FROM tags WHERE LOWER(name) = LOWER(?) LIMIT 1",
+                arguments: [safeName]
+            ) {
+                return existing
+            }
+
+            let nextOrder = (try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tags")) ?? 0
+            try db.execute(
+                sql: "INSERT INTO tags (name, color, sort_order, created_at) VALUES (?, ?, ?, ?)",
+                arguments: [safeName, safeColor, nextOrder, now]
+            )
+            let insertedID = db.lastInsertedRowID
+            return try ClipTag.fetchOne(db, sql: "SELECT * FROM tags WHERE id = ?", arguments: [insertedID])!
+        }
+    }
+
+    public func updateTag(id: Int64, name: String, colorHex: String) async throws -> ClipTag? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let safeName = String(trimmed.prefix(40))
+
+        return try await databaseManager.dbPool.write { db in
+            guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM tags WHERE id = ?", arguments: [id]) ?? 0 > 0 else {
+                return nil
+            }
+            try db.execute(
+                sql: "UPDATE tags SET name = ?, color = ? WHERE id = ?",
+                arguments: [safeName, colorHex, id]
+            )
+            return try ClipTag.fetchOne(db, sql: "SELECT * FROM tags WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func deleteTag(id: Int64) async throws -> Bool {
+        try await databaseManager.dbPool.write { db in
+            try db.execute(sql: "DELETE FROM tags WHERE id = ?", arguments: [id])
+            return db.changesCount > 0
+        }
+    }
+
+    public func fetchTags(forClipIDs clipIDs: [Int64]) async throws -> [Int64: [ClipTag]] {
+        guard !clipIDs.isEmpty else { return [:] }
+        let uniqueIDs = Array(Set(clipIDs))
+        let placeholders = Array(repeating: "?", count: uniqueIDs.count).joined(separator: ", ")
+        let args = StatementArguments(uniqueIDs)
+
+        return try await databaseManager.dbPool.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT ct.clip_id, t.id, t.name, t.color, t.icon, t.sort_order, t.created_at
+                    FROM clip_tags ct
+                    JOIN tags t ON t.id = ct.tag_id
+                    WHERE ct.clip_id IN (\(placeholders))
+                    ORDER BY t.sort_order ASC, LOWER(t.name) ASC
+                    """,
+                arguments: args
+            )
+            var result: [Int64: [ClipTag]] = [:]
+            for row in rows {
+                guard let clipID: Int64 = row["clip_id"] else { continue }
+                let tag = ClipTag(
+                    id: row["id"],
+                    name: row["name"],
+                    colorHex: row["color"],
+                    icon: row["icon"],
+                    sortOrder: row["sort_order"],
+                    createdAt: row["created_at"]
+                )
+                result[clipID, default: []].append(tag)
+            }
+            return result
+        }
+    }
+
+    public func setTagAssigned(clipID: Int64, tagID: Int64, assigned: Bool) async throws {
+        try await databaseManager.dbPool.write { db in
+            if assigned {
+                try db.execute(
+                    sql: "INSERT OR IGNORE INTO clip_tags (tag_id, clip_id) VALUES (?, ?)",
+                    arguments: [tagID, clipID]
+                )
+            } else {
+                try db.execute(
+                    sql: "DELETE FROM clip_tags WHERE tag_id = ? AND clip_id = ?",
+                    arguments: [tagID, clipID]
+                )
+            }
+        }
+    }
+
+    public func updateTextContent(
+        id: Int64,
+        newText: String,
+        timestamp: TimeInterval
+    ) async throws -> InlineEditResult {
+        let newHash = ContentProcessing.contentHash(for: .text(newText))
+        let newByteSize = newText.utf8.count
+        let newCharCount = newText.count
+        let newPreview = ContentProcessing.makePreviewText(from: newText)
+        let truncated = ContentProcessing.truncateUTF8(newText, maxBytes: maxInlineTextBytes)
+
+        // 若新文本超过 1MB，先在锁外写入新 blob
+        let newBlobPath: String? = truncated.wasTruncated
+            ? try blobStore.saveBlob(data: Data(newText.utf8), hash: newHash, fileExtension: "txt")
+            : nil
+
+        let (result, oldBlobToDelete, oldCompanionTxtToDelete): (InlineEditResult, String?, String?) = try await databaseManager.dbPool.write { db in
+            guard let existing = try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE id = ?",
+                arguments: [id]
+            ) else {
+                return (.notFound, nil, nil)
+            }
+
+            guard existing.type == .text || existing.type == .richText else {
+                return (.notFound, nil, nil)
+            }
+
+            // 检查是否与其他历史记录的 content_hash 冲突
+            if let conflict = try ClipItem.fetchOne(
+                db,
+                sql: "SELECT * FROM clips WHERE content_hash = ? AND id != ? LIMIT 1",
+                arguments: [newHash, id]
+            ) {
+                return (.duplicateConflict(existingItem: conflict), nil, nil)
+            }
+
+            // 记录需要清理的旧 blob（旧超 1MB 文本或旧富文本 RTF/HTML）
+            let blobToClean: String? = (existing.blobPath != newBlobPath) ? existing.blobPath : nil
+            let companionToClean: String? = {
+                guard existing.type == .richText,
+                      let companion = self.blobStore.existingBlobPath(hash: existing.contentHash, fileExtension: "txt"),
+                      companion != newBlobPath else {
+                    return nil
+                }
+                return companion
+            }()
+
+            // 富文本就地编辑后统一规范为纯文本
+            try db.execute(
+                sql: """
+                    UPDATE clips
+                    SET type = ?,
+                        text_content = ?,
+                        preview_text = ?,
+                        content_hash = ?,
+                        byte_size = ?,
+                        char_count = ?,
+                        blob_path = ?,
+                        rich_format = NULL,
+                        last_used_at = ?
+                    WHERE id = ?
+                    """,
+                arguments: [
+                    ClipType.text.rawValue,
+                    truncated.text,
+                    newPreview,
+                    newHash,
+                    newByteSize,
+                    newCharCount,
+                    newBlobPath,
+                    timestamp,
+                    id
+                ]
+            )
+
+            try self.refreshCJKBigramIndex(
+                db: db,
+                id: id,
+                title: existing.title,
+                textContent: truncated.text,
+                ocrText: existing.ocrText
+            )
+
+            let updated = try ClipItem.fetchOne(db, sql: "SELECT * FROM clips WHERE id = ?", arguments: [id])!
+            return (.updated(updated), blobToClean, companionToClean)
+        }
+
+        if case .updated = result {
+            if let oldBlobToDelete {
+                try? blobStore.deleteBlob(relativePath: oldBlobToDelete)
+            }
+            if let oldCompanionTxtToDelete {
+                try? blobStore.deleteBlob(relativePath: oldCompanionTxtToDelete)
+            }
+        } else if let newBlobPath {
+            // 若未更新（如冲突），仅在无其他条目引用该新路径时清理刚写的临时文件
+            let stillReferenced = try? await databaseManager.dbPool.read { db in
+                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM clips WHERE blob_path = ?", arguments: [newBlobPath]) ?? 0 > 0
+            }
+            if stillReferenced == false {
+                try? blobStore.deleteBlob(relativePath: newBlobPath)
+            }
+        }
+
+        return result
+    }
+
+    public func updateOCRText(id: Int64, newOCRText: String?) async throws -> ClipItem? {
+        let trimmed = newOCRText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let status: OCRStatus = (trimmed?.isEmpty == false) ? .completed : .emptyOrFailed
+        return try await updateOCRResult(id: id, ocrText: trimmed, status: status)
+    }
+
     public func delete(id: Int64) async throws -> Bool {
         let deletedItem: ClipItem? = try await databaseManager.dbPool.write { db in
             guard let item = try ClipItem.fetchOne(

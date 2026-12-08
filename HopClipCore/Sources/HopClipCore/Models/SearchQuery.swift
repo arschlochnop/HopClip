@@ -96,6 +96,8 @@ public struct SearchQuery: Equatable, Hashable, Sendable {
     public let pinnedOnly: Bool
     /// time: / after: / before: 时间范围过滤（v0.2 新增）
     public let timeRange: TimeRangeFilter?
+    /// tag: / # 自定义标签过滤（大小写不敏感，多标签为 AND 关系，v0.3 新增）
+    public let tagFilters: [String]
 
     public init(
         rawText: String,
@@ -103,7 +105,8 @@ public struct SearchQuery: Equatable, Hashable, Sendable {
         appFilters: [String] = [],
         typeFilter: ClipTypeFilter? = nil,
         pinnedOnly: Bool = false,
-        timeRange: TimeRangeFilter? = nil
+        timeRange: TimeRangeFilter? = nil,
+        tagFilters: [String] = []
     ) {
         self.rawText = rawText
         self.keywords = keywords
@@ -111,11 +114,17 @@ public struct SearchQuery: Equatable, Hashable, Sendable {
         self.typeFilter = typeFilter
         self.pinnedOnly = pinnedOnly
         self.timeRange = (timeRange?.isEmpty == true) ? nil : timeRange
+        self.tagFilters = tagFilters
     }
 
     /// 是否没有任何关键词与过滤条件（等价于浏览全部历史）
     public var isEmpty: Bool {
-        keywords.isEmpty && appFilters.isEmpty && typeFilter == nil && !pinnedOnly && timeRange == nil
+        keywords.isEmpty
+            && appFilters.isEmpty
+            && typeFilter == nil
+            && !pinnedOnly
+            && timeRange == nil
+            && tagFilters.isEmpty
     }
 
     /// 长度 >= 3 字符的关键词（可走 FTS5 trigram 索引）

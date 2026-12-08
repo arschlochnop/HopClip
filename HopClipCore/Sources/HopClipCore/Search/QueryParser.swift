@@ -25,6 +25,8 @@ public enum QueryParser {
         var seenKeywords = Set<String>()
         var appFilters: [String] = []
         var seenApps = Set<String>()
+        var tagFilters: [String] = []
+        var seenTags = Set<String>()
         var typeFilter: ClipTypeFilter?
         var pinnedOnly = false
         var startTimestamp: TimeInterval?
@@ -114,7 +116,35 @@ public enum QueryParser {
                 }
             }
 
-            // 7. 普通正文关键词（按小写去重保序）
+            // 7. tag:<标签名> 或 #<标签名>（半截 "tag:" / "#" 忽略）
+            if lower.hasPrefix("tag:") {
+                let value = String(token.dropFirst(4))
+                if !value.isEmpty {
+                    let normalized = value.lowercased()
+                    if seenTags.insert(normalized).inserted {
+                        tagFilters.append(value)
+                    }
+                }
+                continue
+            }
+            if token.hasPrefix("#") && !token.hasPrefix("##") {
+                let value = String(token.dropFirst(1))
+                // 过滤颜色十六进制（如 #3B82F6 / #fff）或纯数字，避免误把色值当标签过滤
+                let isHexColor = (value.count == 3 || value.count == 6 || value.count == 8)
+                    && value.allSatisfy { $0.isHexDigit }
+                if value.isEmpty {
+                    continue
+                }
+                if !isHexColor {
+                    let normalized = value.lowercased()
+                    if seenTags.insert(normalized).inserted {
+                        tagFilters.append(value)
+                    }
+                    continue
+                }
+            }
+
+            // 8. 普通正文关键词（按小写去重保序）
             if seenKeywords.insert(lower).inserted {
                 keywords.append(token)
             }
@@ -130,7 +160,8 @@ public enum QueryParser {
             appFilters: appFilters,
             typeFilter: typeFilter,
             pinnedOnly: pinnedOnly,
-            timeRange: timeRange
+            timeRange: timeRange,
+            tagFilters: tagFilters
         )
     }
 

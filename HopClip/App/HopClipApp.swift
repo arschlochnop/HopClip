@@ -261,6 +261,9 @@ final class AppRuntimeState: ObservableObject {
                 },
                 onAppearanceModeChanged: { [weak self] mode in
                     self?.panelController?.viewModel.onAppearanceModeChanged?(mode)
+                },
+                onTagsChanged: { [weak self] in
+                    self?.panelController?.viewModel.refreshTagsListAsync()
                 }
             )
             settingsWindowController = SettingsWindowController(viewModel: vm)

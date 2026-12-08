@@ -267,9 +267,39 @@ final class PanelController {
         let hasOption = flags.contains(.option)
         let hasControl = flags.contains(.control)
 
-        // 中文输入法组合态下，所有无 ⌘ 修饰的键（如 Enter 上屏、方向键选词、Esc 取消拼音）全部放行给 IME
-        if !hasCommand && isComposingIME {
+        // 正在就地编辑或打开面板内弹窗（标签 / 别名）时，放行正常输入键给子输入框
+        if viewModel.isInputCapturedBySubEditor {
+            // Esc：关闭子弹窗或取消就地编辑，并将焦点还给搜索框
+            if event.keyCode == 53 && flags.isEmpty {
+                if viewModel.activeOverlay != nil {
+                    viewModel.closeOverlay()
+                } else if viewModel.isEditingInline {
+                    viewModel.cancelInlineEdit()
+                }
+                focusSearchField()
+                return nil
+            }
+            // 就地编辑态支持 ⌘Enter 保存、⌘⇧Enter 保存并粘贴
+            if viewModel.isEditingInline && hasCommand && !hasOption && !hasControl && (event.keyCode == 36 || event.keyCode == 76) {
+                viewModel.saveInlineEdit(andPaste: hasShift)
+                focusSearchField()
+                return nil
+            }
             return event
+        }
+
+        // 中文输入法组合态下，所有无 ⌘/⌥ 修饰的键（如 Enter 上屏、方向键选词、Esc 取消拼音）全部放行给 IME
+        if !hasCommand && !hasOption && isComposingIME {
+            return event
+        }
+
+        // ⌥ + 单个字母/数字：直达已绑定的置顶专属热键条目
+        if hasOption && !hasCommand && !hasControl && !hasShift,
+           let raw = event.charactersIgnoringModifiers,
+           let ch = raw.first,
+           ch.isASCII && (ch.isLetter || ch.isNumber) {
+            viewModel.performPinShortcut(String(ch))
+            return nil
         }
 
         // Esc：关闭面板

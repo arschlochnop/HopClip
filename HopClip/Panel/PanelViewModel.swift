@@ -1,5 +1,5 @@
 // PanelViewModel.swift
-// 历史面板状态管理：80ms 防抖、Keyset 懒加载分页（每页 50 条）、选中项按需预览、快捷键操作与隐藏时内存释放
+// 历史面板状态管理：80ms 防抖、SearchService 全量搜索 + Keyset 分页（每页 50 条）、选中项按需预览、快捷键操作与隐藏时内存释放
 
 import AppKit
 import Foundation
@@ -35,6 +35,7 @@ final class PanelViewModel: ObservableObject {
     // MARK: - 依赖
 
     private let storage: any ClipStorageProtocol
+    private let searchService: any SearchServiceProtocol
     private let clipboardWriter: ClipboardWriter
     let thumbnailCache: ThumbnailImageCache
     var onDismissRequested: (() -> Void)?
@@ -48,6 +49,7 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
+    @Published private(set) var activeQuery: SearchQuery = SearchQuery(rawText: "")
     @Published private(set) var items: [ClipListItem] = []
     @Published private(set) var selectedID: Int64?
     @Published private(set) var selectedDetail: ClipItem?
@@ -73,10 +75,12 @@ final class PanelViewModel: ObservableObject {
 
     init(
         storage: any ClipStorageProtocol,
+        searchService: any SearchServiceProtocol,
         clipboardWriter: ClipboardWriter,
         thumbnailCache: ThumbnailImageCache
     ) {
         self.storage = storage
+        self.searchService = searchService
         self.clipboardWriter = clipboardWriter
         self.thumbnailCache = thumbnailCache
     }
@@ -90,7 +94,7 @@ final class PanelViewModel: ObservableObject {
         if !searchText.isEmpty {
             searchText = ""
         }
-        reloadFromStart(query: "")
+        reloadFromStart(rawQuery: "")
     }
 
     /// 面板已完全隐藏：取消在途任务并释放预览大图、大文本与列表状态，控制后台常驻内存
@@ -101,6 +105,7 @@ final class PanelViewModel: ObservableObject {
         previewTask?.cancel()
         countTask?.cancel()
 
+        activeQuery = SearchQuery(rawText: "")
         items = []
         nextCursor = nil
         hasMore = false
@@ -108,12 +113,12 @@ final class PanelViewModel: ObservableObject {
         clearPreviewState()
     }
 
-    // MARK: - 搜索与分页加载
+    // MARK: - 搜索与分页加载（统一走 SearchService，支持全量分页与异步封顶计数）
 
     private func scheduleSearchDebounced() {
         guard isPanelVisible else { return }
         searchDebounceTask?.cancel()
-        let query = searchText
+        let rawQuery = searchText
 
         searchDebounceTask = Task { [weak self] in
             do {
@@ -122,16 +127,17 @@ final class PanelViewModel: ObservableObject {
                 return
             }
             guard !Task.isCancelled else { return }
-            self?.reloadFromStart(query: query)
+            self?.reloadFromStart(rawQuery: rawQuery)
         }
     }
 
-    /// 从首页重新加载列表（无搜索词走 Keyset 分页；阶段 3 中 >=3 字符先接入阶段 1 FTS5 基础搜索，完整搜索语法在阶段 4 替换）
-    func reloadFromStart(query: String, preferredSelectedID: Int64? = nil) {
+    /// 从首页重新加载（首屏 50 条优先返回，总数异步统计）
+    func reloadFromStart(rawQuery: String, preferredSelectedID: Int64? = nil) {
         loadPageTask?.cancel()
         countTask?.cancel()
 
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedQuery = searchService.parseQuery(rawQuery)
+        activeQuery = parsedQuery
         nextCursor = nil
         hasMore = false
         isLoadingPage = true
@@ -139,44 +145,22 @@ final class PanelViewModel: ObservableObject {
         loadPageTask = Task { [weak self] in
             guard let self else { return }
             do {
-                if trimmed.isEmpty {
-                    let page = try await self.storage.fetchPage(limit: Self.pageSize, after: nil)
-                    guard !Task.isCancelled else { return }
-                    self.items = page.items
-                    self.nextCursor = page.nextCursor
-                    self.hasMore = page.hasMore
-                    self.isLoadingPage = false
-                    self.emptyStateMessage = "暂无剪贴板历史"
-                    self.restoreOrSelectFirst(preferredID: preferredSelectedID)
-                    self.refreshTotalCountAsync()
-                } else if trimmed.count >= 3 {
-                    // 阶段 3 临时复用阶段 1 的 FTS5 trigram 基础检索；完整 SearchService（含 1~2 字 LIKE 与过滤语法）在阶段 4 接入
-                    let results = try await self.storage.searchFTSTrigram(term: trimmed, limit: Self.pageSize)
-                    guard !Task.isCancelled else { return }
-                    self.items = results
-                    self.nextCursor = nil
-                    self.hasMore = false
-                    self.isLoadingPage = false
-                    self.emptyStateMessage = "没有匹配的结果"
-                    self.totalCountText = Self.formatCount(results.count)
-                    self.restoreOrSelectFirst(preferredID: preferredSelectedID)
-                } else {
-                    // 1~2 字符在阶段 4 接入 LIKE 早停查询；阶段 3 先基于首页做轻量提示性过滤
-                    let page = try await self.storage.fetchPage(limit: Self.pageSize, after: nil)
-                    guard !Task.isCancelled else { return }
-                    let lower = trimmed.lowercased()
-                    let filtered = page.items.filter { item in
-                        item.previewText.lowercased().contains(lower)
-                            || (item.sourceAppName?.lowercased().contains(lower) ?? false)
-                    }
-                    self.items = filtered
-                    self.nextCursor = nil
-                    self.hasMore = false
-                    self.isLoadingPage = false
-                    self.emptyStateMessage = "没有匹配的结果"
-                    self.totalCountText = Self.formatCount(filtered.count)
-                    self.restoreOrSelectFirst(preferredID: preferredSelectedID)
-                }
+                let page = try await self.searchService.search(
+                    query: parsedQuery,
+                    limit: Self.pageSize,
+                    after: nil
+                )
+                guard !Task.isCancelled else { return }
+
+                self.items = page.items
+                self.nextCursor = page.nextCursor
+                self.hasMore = page.hasMore
+                self.isLoadingPage = false
+                self.emptyStateMessage = parsedQuery.isEmpty ? "暂无剪贴板历史" : "没有匹配的结果"
+                self.restoreOrSelectFirst(preferredID: preferredSelectedID)
+
+                // 首屏返回后再异步统计结果总数（超 10,000 显示 "10,000+"）
+                self.refreshCountAsync(for: parsedQuery)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoadingPage = false
@@ -184,10 +168,9 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    /// 滚动接近列表底部时加载下一页（Keyset 分页，每次最多再读 50 条）
+    /// 滚动接近底部或方向键下移时加载下一页（无搜索词与有搜索词均支持 Keyset 分页）
     func loadNextPageIfNeeded(currentItem: ClipListItem? = nil) {
         guard hasMore, !isLoadingPage, let cursor = nextCursor else { return }
-        guard searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
         if let currentItem,
            let index = items.firstIndex(where: { $0.id == currentItem.id }),
@@ -195,12 +178,18 @@ final class PanelViewModel: ObservableObject {
             return
         }
 
+        let queryForPage = activeQuery
         isLoadingPage = true
         loadPageTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let page = try await self.storage.fetchPage(limit: Self.pageSize, after: cursor)
-                guard !Task.isCancelled else { return }
+                let page = try await self.searchService.search(
+                    query: queryForPage,
+                    limit: Self.pageSize,
+                    after: cursor
+                )
+                guard !Task.isCancelled, self.activeQuery == queryForPage else { return }
+
                 let existingIDs = Set(self.items.map(\.id))
                 let uniqueNewItems = page.items.filter { !existingIDs.contains($0.id) }
                 self.items.append(contentsOf: uniqueNewItems)
@@ -214,26 +203,19 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    /// 异步统计历史总数（不阻塞首屏 50 条展示，超过 10,000 显示 "10,000+"）
-    private func refreshTotalCountAsync() {
+    /// 异步统计命中总数（超过 10,000 显示 "10,000+"）
+    private func refreshCountAsync(for query: SearchQuery) {
         countTask?.cancel()
         countTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let total = try await self.storage.totalCount()
-                guard !Task.isCancelled else { return }
-                self.totalCountText = Self.formatCount(total)
+                let result = try await self.searchService.count(query: query, cap: Self.countDisplayCap)
+                guard !Task.isCancelled, self.activeQuery == query else { return }
+                self.totalCountText = result.displayText
             } catch {
                 // 计数统计失败不影响主流程
             }
         }
-    }
-
-    static func formatCount(_ count: Int) -> String {
-        if count > countDisplayCap {
-            return "10,000+"
-        }
-        return "\(count.formatted()) 条"
     }
 
     // MARK: - 选中与预览按需加载
@@ -258,7 +240,7 @@ final class PanelViewModel: ObservableObject {
         let targetItem = items[targetIndex]
         select(id: targetItem.id)
 
-        // 用方向键向下滚动接近尾部时，自动触发下一页懒加载
+        // 方向键接近尾部时自动续载下一页
         if delta > 0 && targetIndex >= max(0, items.count - 10) {
             loadNextPageIfNeeded(currentItem: targetItem)
         }
@@ -365,20 +347,17 @@ final class PanelViewModel: ObservableObject {
 
     // MARK: - 键盘动作（复制/粘贴、置顶、删除）
 
-    /// Enter / ⇧Enter：阶段 3 先执行“写回剪贴板 + 记录使用次数 + 关闭面板”（模拟 ⌘V 粘贴在阶段 5 接入）
     func performPrimaryActionOnSelected(asPlainText: Bool) {
         guard let selectedID else { return }
         performPrimaryAction(itemID: selectedID, asPlainText: asPlainText, recordUsage: true)
     }
 
-    /// ⌘1~⌘9：快速操作当前结果集的前 9 条（与滚动位置无关）
     func performQuickAction(at index: Int, asPlainText: Bool = false) {
         guard index >= 0, index < min(9, items.count) else { return }
         let targetID = items[index].id
         performPrimaryAction(itemID: targetID, asPlainText: asPlainText, recordUsage: true)
     }
 
-    /// ⌘C：仅复制到剪贴板，不触发粘贴，写回后关闭面板
     func copySelectedOnly() {
         guard let selectedID else { return }
         performPrimaryAction(itemID: selectedID, asPlainText: false, recordUsage: false)
@@ -401,7 +380,6 @@ final class PanelViewModel: ObservableObject {
         }
     }
 
-    /// ⌘P：置顶 / 取消置顶当前条目，并立即刷新排序
     func togglePinSelected() {
         guard let selectedID,
               let index = items.firstIndex(where: { $0.id == selectedID }) else {
@@ -413,19 +391,15 @@ final class PanelViewModel: ObservableObject {
             guard let self else { return }
             do {
                 _ = try await self.storage.setPinned(id: selectedID, isPinned: nextPinned)
-                self.reloadFromStart(query: self.searchText, preferredSelectedID: selectedID)
+                self.reloadFromStart(rawQuery: self.searchText, preferredSelectedID: selectedID)
             } catch {
                 // 静默忽略单次失败
             }
         }
     }
 
-    /// ⌘⌫：删除当前选中条目，并自动选中相邻条目
     func deleteSelected() {
-        guard let selectedID,
-              let index = items.firstIndex(where: { $0.id == selectedID }) else {
-            return
-        }
+        guard let selectedID else { return }
 
         Task { [weak self] in
             guard let self else { return }
@@ -433,7 +407,6 @@ final class PanelViewModel: ObservableObject {
                 let deleted = try await self.storage.delete(id: selectedID)
                 guard deleted else { return }
 
-                // 从当前列表移除并选中相邻项
                 if let currentIdx = self.items.firstIndex(where: { $0.id == selectedID }) {
                     self.items.remove(at: currentIdx)
                     if self.items.isEmpty {
@@ -446,11 +419,7 @@ final class PanelViewModel: ObservableObject {
                     }
                 }
 
-                if self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.refreshTotalCountAsync()
-                } else {
-                    self.totalCountText = Self.formatCount(self.items.count)
-                }
+                self.refreshCountAsync(for: self.activeQuery)
             } catch {
                 // 静默忽略单次失败
             }

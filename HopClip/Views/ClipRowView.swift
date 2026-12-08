@@ -10,6 +10,7 @@ struct ClipRowView: View {
     let item: ClipListItem
     let rowIndex: Int
     let isSelected: Bool
+    let highlightKeywords: [String]
     let thumbnailCache: ThumbnailImageCache
 
     @State private var thumbnailImage: NSImage?
@@ -26,10 +27,9 @@ struct ClipRowView: View {
             // 按内容类型展示辅助图标或小缩略图
             leadingContentAccessory
 
-            // 首行摘要（13pt，单行省略号）
-            Text(item.previewText.isEmpty ? fallbackLabel : item.previewText)
+            // 首行摘要（13pt，单行省略号，搜索命中关键词加粗并用强调色标出）
+            Text(highlightedSummary)
                 .font(.system(size: 13))
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,6 +94,31 @@ struct ClipRowView: View {
         case .text, .richText:
             EmptyView()
         }
+    }
+
+    private var highlightedSummary: AttributedString {
+        let displayText = item.previewText.isEmpty ? fallbackLabel : item.previewText
+        var attributed = AttributedString(displayText)
+        attributed.foregroundColor = isSelected ? Color.white : Color.primary
+
+        guard !highlightKeywords.isEmpty else {
+            return attributed
+        }
+
+        let ranges = HighlightRangeFinder.findRanges(in: displayText, keywords: highlightKeywords)
+        for range in ranges {
+            if let attrRange = Range(range, in: attributed) {
+                attributed[attrRange].font = .system(size: 13, weight: .bold)
+                if isSelected {
+                    // 选中行背景本身已是强调色，使用反白加粗 + 下划线保持清晰辨识度
+                    attributed[attrRange].foregroundColor = .white
+                    attributed[attrRange].underlineStyle = .single
+                } else {
+                    attributed[attrRange].foregroundColor = .accentColor
+                }
+            }
+        }
+        return attributed
     }
 
     private var fallbackLabel: String {

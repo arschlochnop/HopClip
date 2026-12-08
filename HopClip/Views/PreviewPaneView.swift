@@ -65,14 +65,34 @@ struct PreviewPaneView: View {
             }
 
             ScrollView([.vertical]) {
-                Text(viewModel.previewText ?? "")
+                Text(highlightedPreviewText)
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .padding(14)
             }
         }
+    }
+
+    /// 预览区文本高亮（仅对当前已截断的 <=20,000 字符渲染切片计算）
+    private var highlightedPreviewText: AttributedString {
+        let raw = viewModel.previewText ?? ""
+        var attributed = AttributedString(raw)
+        attributed.foregroundColor = .primary
+
+        let keywords = viewModel.activeQuery.keywords
+        guard !keywords.isEmpty, !raw.isEmpty else {
+            return attributed
+        }
+
+        let ranges = HighlightRangeFinder.findRanges(in: raw, keywords: keywords)
+        for range in ranges {
+            if let attrRange = Range(range, in: attributed) {
+                attributed[attrRange].font = .system(size: 12, weight: .bold, design: .monospaced)
+                attributed[attrRange].foregroundColor = .accentColor
+            }
+        }
+        return attributed
     }
 
     // MARK: - 图片预览（等比缩放居中显示）

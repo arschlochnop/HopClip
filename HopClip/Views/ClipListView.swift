@@ -30,6 +30,7 @@ struct ClipListView: View {
                                     item: item,
                                     rowIndex: index,
                                     isSelected: item.id == viewModel.selectedID,
+                                    highlightKeywords: viewModel.activeQuery.keywords,
                                     thumbnailCache: viewModel.thumbnailCache
                                 )
                                 .id(item.id)

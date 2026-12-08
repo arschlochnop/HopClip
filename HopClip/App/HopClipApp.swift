@@ -61,6 +61,7 @@ final class AppRuntimeState: ObservableObject {
 
     private(set) var databaseManager: DatabaseManager?
     private(set) var clipStorage: SQLiteClipStorage?
+    private(set) var searchService: SQLiteSearchService?
     private(set) var ignoredAppsStore: IgnoredAppsStore?
     private(set) var clipboardMonitor: ClipboardMonitor?
     private(set) var panelController: PanelController?
@@ -74,6 +75,7 @@ final class AppRuntimeState: ObservableObject {
                 thumbnailsDirectoryURL: paths.thumbnailsDirectoryURL
             )
             let storage = SQLiteClipStorage(databaseManager: dbManager, blobStore: blobStore)
+            let search = SQLiteSearchService(databaseManager: dbManager)
             let ignoredApps = IgnoredAppsStore()
 
             let monitor = ClipboardMonitor(
@@ -92,6 +94,7 @@ final class AppRuntimeState: ObservableObject {
             let thumbnailCache = ThumbnailImageCache(blobStore: blobStore)
             let viewModel = PanelViewModel(
                 storage: storage,
+                searchService: search,
                 clipboardWriter: writer,
                 thumbnailCache: thumbnailCache
             )
@@ -99,6 +102,7 @@ final class AppRuntimeState: ObservableObject {
 
             self.databaseManager = dbManager
             self.clipStorage = storage
+            self.searchService = search
             self.ignoredAppsStore = ignoredApps
             self.clipboardMonitor = monitor
             self.panelController = controller

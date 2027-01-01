@@ -29,14 +29,18 @@ final class PointerHoverGate {
     }
 }
 
-/// 列表右键菜单动作集合（由 RowInteractionNSView 在 mouseRightDown 时直接弹出原生 NSMenu）
+/// 列表右键菜单动作集合（由 RowInteractionNSView 在 rightMouseDown 时直接弹出原生 NSMenu）
 struct RowContextActions {
     let isPinned: Bool
     let hasOCRText: Bool
+    let canInlineEdit: Bool
     let onPasteOriginal: () -> Void
     let onPastePlainText: () -> Void
     let onCopyOnly: () -> Void
     let onCopyOCRText: () -> Void
+    let onBeginInlineEdit: () -> Void
+    let onOpenAliasEditor: () -> Void
+    let onOpenTagPicker: () -> Void
     let onTogglePin: () -> Void
     let onDelete: () -> Void
 }
@@ -71,6 +75,7 @@ struct ClipListView: View {
                                 ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { index, item in
                                     ClipRowView(
                                         item: item,
+                                        tags: viewModel.tags(for: item.id),
                                         rowIndex: index,
                                         isSelected: item.id == viewModel.selectedID,
                                         highlightKeywords: viewModel.activeQuery.keywords,
@@ -81,6 +86,8 @@ struct ClipListView: View {
                                         // 原生事件捕获：悬停自动切换 + 0ms 单击/双击 + 右键原生上下文菜单
                                         InstantRowInteractionCatcher(
                                             onHoverSelect: {
+                                                // 就地编辑或打开浮层时暂停悬停切换，避免意外离开正在编辑的条目
+                                                guard !viewModel.isInputCapturedBySubEditor else { return }
                                                 viewModel.select(id: item.id, fromKeyboard: false)
                                             },
                                             onSingleClick: { onRowSingleClick(item) },
@@ -88,10 +95,14 @@ struct ClipListView: View {
                                             contextActions: RowContextActions(
                                                 isPinned: item.isPinned,
                                                 hasOCRText: item.hasOCRText,
+                                                canInlineEdit: item.type != .file,
                                                 onPasteOriginal: { viewModel.pasteItem(id: item.id, asPlainText: false) },
                                                 onPastePlainText: { viewModel.pasteItem(id: item.id, asPlainText: true) },
                                                 onCopyOnly: { viewModel.copyItemOnly(id: item.id) },
                                                 onCopyOCRText: { viewModel.copyOCRText(for: item.id) },
+                                                onBeginInlineEdit: { viewModel.beginInlineEdit(for: item.id) },
+                                                onOpenAliasEditor: { viewModel.openAliasEditor(for: item.id) },
+                                                onOpenTagPicker: { viewModel.openTagPicker(for: item.id) },
                                                 onTogglePin: { viewModel.togglePin(id: item.id) },
                                                 onDelete: { viewModel.deleteItem(id: item.id) }
                                             )
@@ -241,6 +252,12 @@ private final class RowInteractionNSView: NSView {
 
         menu.addItem(.separator())
 
+        if actions.canInlineEdit {
+            menu.addItem(makeItem(title: "就地编辑…", symbol: "pencil", action: #selector(handleBeginInlineEdit)))
+        }
+        menu.addItem(makeItem(title: "设置别名与热键…", symbol: "tag.circle", action: #selector(handleOpenAliasEditor)))
+        menu.addItem(makeItem(title: "管理标签…", symbol: "tag", action: #selector(handleOpenTagPicker)))
+
         menu.addItem(makeItem(
             title: actions.isPinned ? "取消置顶" : "置顶条目",
             symbol: actions.isPinned ? "star.slash" : "star",
@@ -264,6 +281,9 @@ private final class RowInteractionNSView: NSView {
     @objc private func handlePastePlainText() { contextActions?.onPastePlainText() }
     @objc private func handleCopyOnly() { contextActions?.onCopyOnly() }
     @objc private func handleCopyOCR() { contextActions?.onCopyOCRText() }
+    @objc private func handleBeginInlineEdit() { contextActions?.onBeginInlineEdit() }
+    @objc private func handleOpenAliasEditor() { contextActions?.onOpenAliasEditor() }
+    @objc private func handleOpenTagPicker() { contextActions?.onOpenTagPicker() }
     @objc private func handleTogglePin() { contextActions?.onTogglePin() }
     @objc private func handleDelete() { contextActions?.onDelete() }
 }

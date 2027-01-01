@@ -145,6 +145,7 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
                 || query.typeFilter != nil
                 || query.pinnedOnly
                 || query.timeRange != nil
+                || !query.tagFilters.isEmpty
 
             let rawCount: Int
 
@@ -400,6 +401,18 @@ public final class SQLiteSearchService: SearchServiceProtocol, Sendable {
                 conditions.append("c.last_used_at < ?")
                 args.append(end)
             }
+        }
+
+        for tagName in query.tagFilters {
+            conditions.append("""
+                EXISTS (
+                    SELECT 1
+                    FROM clip_tags ct
+                    JOIN tags t ON t.id = ct.tag_id
+                    WHERE ct.clip_id = c.id AND LOWER(t.name) = LOWER(?)
+                )
+                """)
+            args.append(tagName)
         }
 
         if let cursor {

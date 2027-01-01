@@ -8,6 +8,22 @@ import SwiftUI
 
 // MARK: - 方案 A+ 视觉 Token 与品牌色（严格对齐定稿设计稿）
 
+extension Color {
+    /// 解析 #RRGGBB 十六进制颜色（用于自定义标签圆点）
+    init(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        var rgb: UInt64 = 0
+        if Scanner(string: cleaned).scanHexInt64(&rgb), cleaned.count == 6 {
+            let r = Double((rgb & 0xFF0000) >> 16) / 255.0
+            let g = Double((rgb & 0x00FF00) >> 8) / 255.0
+            let b = Double(rgb & 0x0000FF) / 255.0
+            self.init(red: r, green: g, blue: b)
+        } else {
+            self.init(red: 0.22, green: 0.74, blue: 0.97)
+        }
+    }
+}
+
 enum HopClipSurface {
     /// 品牌电光蓝渐变（主粘贴按钮、当前激活类型胶囊）
     static let brandBlueGradient = LinearGradient(
@@ -348,19 +364,72 @@ struct HistoryPanelView: View {
 
                 PreviewPaneView(
                     previewStore: viewModel.previewStore,
+                    tags: viewModel.selectedID.map { viewModel.tags(for: $0) } ?? [],
+                    inlineEditMode: viewModel.inlineEditMode,
+                    inlineEditDraft: $viewModel.inlineEditDraft,
+                    isOccludedByOverlay: viewModel.activeOverlay != nil,
                     onPasteOriginal: { id in viewModel.pasteItem(id: id, asPlainText: false) },
                     onPastePlainText: { id in viewModel.pasteItem(id: id, asPlainText: true) },
                     onCopyOnly: { id in viewModel.copyItemOnly(id: id) },
                     onCopyOCRText: { id in viewModel.copyOCRText(for: id) },
                     onTogglePin: { id in viewModel.togglePin(id: id) },
-                    onDelete: { id in viewModel.deleteItem(id: id) }
+                    onDelete: { id in viewModel.deleteItem(id: id) },
+                    onOpenTagPicker: { id in viewModel.openTagPicker(for: id) },
+                    onOpenAliasEditor: { id in viewModel.openAliasEditor(for: id) },
+                    onBeginInlineEdit: { id in viewModel.beginInlineEdit(for: id) },
+                    onCancelInlineEdit: {
+                        viewModel.cancelInlineEdit()
+                        onRequestFocusSearchField()
+                    },
+                    onSaveInlineEdit: { andPaste in
+                        viewModel.saveInlineEdit(andPaste: andPaste)
+                        onRequestFocusSearchField()
+                    }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: FloatingPanel.panelSize.width, height: FloatingPanel.panelSize.height)
+        .allowsHitTesting(viewModel.activeOverlay == nil)
         .background(HopClipSurface.panelTint(for: colorScheme))
+        .overlay {
+            if let overlay = viewModel.activeOverlay {
+                ZStack {
+                    Color.black.opacity(colorScheme == .dark ? 0.36 : 0.18)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            viewModel.closeOverlay()
+                            onRequestFocusSearchField()
+                        }
+
+                    switch overlay {
+                    case .tagPicker(let clipID):
+                        TagPickerOverlay(
+                            viewModel: viewModel,
+                            clipID: clipID,
+                            onClose: {
+                                viewModel.closeOverlay()
+                                onRequestFocusSearchField()
+                            }
+                        )
+                    case .aliasEditor(let clipID):
+                        AliasEditorOverlay(
+                            viewModel: viewModel,
+                            clipID: clipID,
+                            onClose: {
+                                viewModel.closeOverlay()
+                                onRequestFocusSearchField()
+                            }
+                        )
+                    }
+
+                    // 置于浮层最顶层（hitTest 返回 nil 不拦截点击），使用 .activeAlways 跟踪区在非激活面板内精确控制箭头 / 输入光标
+                    OverlayArrowCursorView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
@@ -513,6 +582,51 @@ private struct FilterBarView: View {
             }
             .fixedSize()
 
+            // 自定义标签下拉（方案 B 轻底细描边 + 原生 NSMenu）
+            HopClipNativeMenuButton(
+                entries: {
+                    var list: [NativeMenuEntry] = [
+                        NativeMenuEntry(title: "全部标签", isChecked: viewModel.selectedTagFilter == nil) {
+                            viewModel.setTagFilter(nil)
+                        }
+                    ]
+                    if !viewModel.availableTags.isEmpty {
+                        list.append(.separator)
+                        for tag in viewModel.availableTags {
+                            list.append(NativeMenuEntry(
+                                title: tag.name,
+                                symbolName: "tag.fill",
+                                isChecked: viewModel.selectedTagFilter?.id == tag.id
+                            ) {
+                                viewModel.setTagFilter(tag)
+                            })
+                        }
+                    }
+                    return list
+                },
+                placement: .below,
+                isActive: viewModel.selectedTagFilter != nil,
+                isPill: true,
+                horizontalPadding: 10,
+                verticalPadding: 4
+            ) {
+                HStack(spacing: 4) {
+                    if let selectedTag = viewModel.selectedTagFilter {
+                        Circle()
+                            .fill(Color(hex: selectedTag.colorHex))
+                            .frame(width: 6, height: 6)
+                        Text("标签: \(selectedTag.name)")
+                            .lineLimit(1)
+                    } else {
+                        Text("标签: 全部")
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .opacity(0.7)
+                }
+            }
+            .fixedSize()
+
             Spacer(minLength: 4)
 
             if viewModel.hasActiveFilters {
@@ -527,5 +641,389 @@ private struct FilterBarView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(HopClipSurface.subBarFill(for: colorScheme))
+    }
+}
+
+// MARK: - 浮层默认箭头光标重置层（在 .nonactivatingPanel 内使用 .activeAlways 追踪区精准区分输入框与按钮区域）
+
+private struct OverlayArrowCursorView: NSViewRepresentable {
+    func makeNSView(context: Context) -> ArrowCursorNSView {
+        ArrowCursorNSView()
+    }
+
+    func updateNSView(_ nsView: ArrowCursorNSView, context: Context) {
+        nsView.refreshCursorNow()
+    }
+
+    final class ArrowCursorNSView: NSView {
+        private var trackingArea: NSTrackingArea?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                DispatchQueue.main.async { [weak self] in
+                    self?.refreshCursorNow()
+                }
+            }
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let existing = trackingArea {
+                removeTrackingArea(existing)
+            }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            refreshCursorNow()
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            refreshCursorNow()
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            refreshCursorNow()
+        }
+
+        func refreshCursorNow() {
+            guard let window, let contentView = window.contentView else {
+                NSCursor.arrow.set()
+                return
+            }
+            let windowPoint = window.mouseLocationOutsideOfEventStream
+            let contentPoint = contentView.convert(windowPoint, from: nil)
+            guard contentView.bounds.contains(contentPoint) else {
+                return
+            }
+            let hitView = contentView.hitTest(windowPoint)
+            if isEditableTextInput(hitView) {
+                NSCursor.iBeam.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+
+        private func isEditableTextInput(_ view: NSView?) -> Bool {
+            var current = view
+            var depth = 0
+            while let v = current, depth < 4 {
+                if let tv = v as? NSTextView, tv.isEditable {
+                    return true
+                }
+                if let tf = v as? NSTextField, tf.isEditable {
+                    return true
+                }
+                current = v.superview
+                depth += 1
+            }
+            return false
+        }
+
+        // 绝不拦截鼠标点击，让所有点击事件完整透传给 SwiftUI 遮罩与浮层按钮
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+    }
+}
+
+/// 浮层右上角关闭按钮（带舒适点击热区与悬停反馈）
+private struct OverlayCloseButton: View {
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(isHovered ? HopClipSurface.softFill(for: colorScheme, hovered: true) : Color.clear)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("关闭 (Esc)")
+    }
+}
+
+// MARK: - 面板内标签选择与新建浮层（v0.3.0）
+
+private struct TagPickerOverlay: View {
+    @ObservedObject var viewModel: PanelViewModel
+    let clipID: Int64
+    let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var newTagName: String = ""
+    @State private var selectedColorHex: String = ClipTag.presetColors[0]
+
+    var body: some View {
+        let assignedIDs = Set(viewModel.tags(for: clipID).map(\.id))
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("管理条目标签", systemImage: "tag")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                OverlayCloseButton(action: onClose)
+            }
+
+            if viewModel.availableTags.isEmpty {
+                Text("暂无标签，可在下方直接新建")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                ScrollView(.vertical) {
+                    VStack(spacing: 4) {
+                        ForEach(viewModel.availableTags) { tag in
+                            let isAssigned = assignedIDs.contains(tag.id)
+                            Button {
+                                viewModel.toggleTag(tag, on: clipID)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(Color(hex: tag.colorHex))
+                                        .frame(width: 8, height: 8)
+                                    Text(tag.name)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: isAssigned ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(isAssigned ? HopClipSurface.brandBlue : Color.secondary.opacity(0.5))
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(isAssigned ? HopClipSurface.selectedRowFill(for: colorScheme) : HopClipSurface.softFill(for: colorScheme))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .frame(maxHeight: 160)
+            }
+
+            Rectangle()
+                .fill(HopClipSurface.hairlineBorder(for: colorScheme))
+                .frame(height: 1)
+
+            // 快速新建标签
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    TextField("输入新标签名…", text: $newTagName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(HopClipSurface.cardFill(for: colorScheme))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(HopClipSurface.softBorder(for: colorScheme), lineWidth: 1)
+                        )
+                        .onSubmit {
+                            submitNewTag()
+                        }
+
+                    Button("添加") {
+                        submitNewTag()
+                    }
+                    .buttonStyle(HopClipSoftButtonStyle(isSolidPrimary: true, horizontalPadding: 11, verticalPadding: 6))
+                    .disabled(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                HStack(spacing: 8) {
+                    Text("颜色")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    ForEach(ClipTag.presetColors, id: \.self) { hex in
+                        Button {
+                            selectedColorHex = hex
+                        } label: {
+                            Circle()
+                                .fill(Color(hex: hex))
+                                .frame(width: 14, height: 14)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white, lineWidth: selectedColorHex == hex ? 2 : 0)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 300)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(colorScheme == .dark ? Color(red: 0.13, green: 0.15, blue: 0.19) : Color(nsColor: .windowBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(HopClipSurface.softBorder(for: colorScheme, hovered: true), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.38), radius: 22, y: 10)
+    }
+
+    private func submitNewTag() {
+        let trimmed = newTagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        viewModel.createAndAssignTag(name: trimmed, colorHex: selectedColorHex, to: clipID)
+        newTagName = ""
+    }
+}
+
+// MARK: - 面板内别名与可选专属热键浮层（v0.3.0）
+
+private struct AliasEditorOverlay: View {
+    @ObservedObject var viewModel: PanelViewModel
+    let clipID: Int64
+    let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var aliasText: String = ""
+    @State private var shortcutText: String = ""
+    @State private var loaded: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("设置别名与专属热键", systemImage: "tag.circle")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                OverlayCloseButton(action: onClose)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("自定义别名 / 备注（可直接搜索命中）")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                TextField("例如：生产日志命令、公司地址…", text: $aliasText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(HopClipSurface.cardFill(for: colorScheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(HopClipSurface.softBorder(for: colorScheme), lineWidth: 1)
+                    )
+                    .onSubmit { save() }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("可选专属单键（设置后自动置顶，面板内按 ⌥+该键 一键粘贴）")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text("⌥ +")
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(HopClipSurface.subBarFill(for: colorScheme))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(HopClipSurface.softBorder(for: colorScheme), lineWidth: 1)
+                        )
+
+                    TextField("留空不绑定", text: $shortcutText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .frame(width: 110)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(HopClipSurface.cardFill(for: colorScheme))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(HopClipSurface.softBorder(for: colorScheme), lineWidth: 1)
+                        )
+                        .onChange(of: shortcutText) { _, newValue in
+                            let filtered = newValue.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                            let normalized = String(filtered.prefix(1)).uppercased()
+                            if shortcutText != normalized {
+                                shortcutText = normalized
+                            }
+                        }
+                        .onSubmit { save() }
+
+                    if !shortcutText.isEmpty {
+                        Button("清除键位") {
+                            shortcutText = ""
+                        }
+                        .buttonStyle(HopClipSoftButtonStyle(horizontalPadding: 8, verticalPadding: 5))
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("取消", action: onClose)
+                    .buttonStyle(HopClipSoftButtonStyle(horizontalPadding: 12, verticalPadding: 6))
+                Button("保存") {
+                    save()
+                }
+                .buttonStyle(HopClipSoftButtonStyle(isSolidPrimary: true, horizontalPadding: 14, verticalPadding: 6))
+            }
+            .padding(.top, 2)
+        }
+        .padding(16)
+        .frame(width: 340)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(colorScheme == .dark ? Color(red: 0.13, green: 0.15, blue: 0.19) : Color(nsColor: .windowBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(HopClipSurface.softBorder(for: colorScheme, hovered: true), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.38), radius: 22, y: 10)
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            if let item = viewModel.items.first(where: { $0.id == clipID }) {
+                aliasText = item.title ?? ""
+                shortcutText = item.pinShortcut ?? ""
+            } else if let detail = viewModel.previewStore.snapshot?.detail, detail.id == clipID {
+                aliasText = detail.title ?? ""
+                shortcutText = detail.pinShortcut ?? ""
+            }
+        }
+    }
+
+    private func save() {
+        viewModel.saveAliasAndShortcut(for: clipID, title: aliasText, shortcut: shortcutText)
+        onClose()
     }
 }

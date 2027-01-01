@@ -61,10 +61,46 @@ public protocol ClipStorageProtocol: Sendable {
 
     /// 写入图片离线 OCR 结果并同步更新 FTS5 与 CJK 二元索引
     func updateOCRResult(id: Int64, ocrText: String?, status: OCRStatus) async throws -> ClipItem?
+
+    // MARK: - v0.3.0 别名 / 专属热键 / 标签 / 就地编辑
+
+    /// 更新条目别名与可选专属热键（设置热键时自动置顶并释放旧热键持有者，同时同步 FTS5 / CJK 索引）
+    func updateAliasAndShortcut(id: Int64, title: String?, pinShortcut: String?) async throws -> ClipItem?
+
+    /// 按置顶单键热键查找绑定条目（大小写不敏感）
+    func fetchItem(byPinShortcut shortcut: String) async throws -> ClipItem?
+
+    /// 获取全部自定义标签（按 sort_order 升序、名称升序）
+    func fetchAllTags() async throws -> [ClipTag]
+
+    /// 创建新标签（若同名标签已存在则返回已有标签）
+    func createTag(name: String, colorHex: String) async throws -> ClipTag
+
+    /// 更新标签名称与颜色
+    func updateTag(id: Int64, name: String, colorHex: String) async throws -> ClipTag?
+
+    /// 删除标签（仅移除标签及关联关系，不删除任何剪贴板历史条目）
+    func deleteTag(id: Int64) async throws -> Bool
+
+    /// 批量查询多个条目关联的标签（单条 IN SQL，避免列表 N+1 查询）
+    func fetchTags(forClipIDs clipIDs: [Int64]) async throws -> [Int64: [ClipTag]]
+
+    /// 为条目添加或移除指定标签
+    func setTagAssigned(clipID: Int64, tagID: Int64, assigned: Bool) async throws
+
+    /// 就地编辑文本条目内容（同步重算哈希/预览/字数、超 1MB blob 管理与 FTS5 / CJK 索引；富文本保存时转为纯文本）
+    func updateTextContent(id: Int64, newText: String, timestamp: TimeInterval) async throws -> InlineEditResult
+
+    /// 手动纠错并保存图片 OCR 识别文字（同步更新 FTS5 与 CJK 二元索引）
+    func updateOCRText(id: Int64, newOCRText: String?) async throws -> ClipItem?
 }
 
 public extension ClipStorageProtocol {
     func applyRetentionPolicy(_ policy: RetentionPolicy) async throws -> Int {
         try await applyRetentionPolicy(policy, now: Date().timeIntervalSince1970)
+    }
+
+    func updateTextContent(id: Int64, newText: String) async throws -> InlineEditResult {
+        try await updateTextContent(id: id, newText: newText, timestamp: Date().timeIntervalSince1970)
     }
 }

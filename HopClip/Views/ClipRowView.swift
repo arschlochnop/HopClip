@@ -8,6 +8,7 @@ import SwiftUI
 /// 历史列表单行条目视图（遵守 Equatable，选中切换时仅重绘发生变化的 2 行而非整页 50 行）
 struct ClipRowView: View, Equatable {
     let item: ClipListItem
+    let tags: [ClipTag]
     let rowIndex: Int
     let isSelected: Bool
     let highlightKeywords: [String]
@@ -18,6 +19,7 @@ struct ClipRowView: View, Equatable {
 
     static func == (lhs: ClipRowView, rhs: ClipRowView) -> Bool {
         lhs.item == rhs.item
+            && lhs.tags == rhs.tags
             && lhs.rowIndex == rhs.rowIndex
             && lhs.isSelected == rhs.isSelected
             && lhs.highlightKeywords == rhs.highlightKeywords
@@ -55,17 +57,42 @@ struct ClipRowView: View, Equatable {
                     }
                 }
 
-                // 第二行：来源应用名（截图含 OCR 时展示 OCR 摘要）
-                Text(highlightedSecondaryLine)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                // 第二行：来源应用名（或副摘要）+ 右侧自定义标签彩色圆点
+                HStack(spacing: 6) {
+                    Text(highlightedSecondaryLine)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if !tags.isEmpty {
+                        Spacer(minLength: 4)
+                        HStack(spacing: 4) {
+                            ForEach(tags.prefix(4)) { tag in
+                                Circle()
+                                    .fill(Color(hex: tag.colorHex))
+                                    .frame(width: 6, height: 6)
+                                    .help(tag.name)
+                            }
+                        }
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 右侧快捷键提示（仅前 9 条）
-            if rowIndex < 9 {
+            // 右侧快捷键提示：置顶专属热键（如 ⌥A）优先，否则前 9 条显示 ⌘1~⌘9
+            if item.isPinned, let shortcut = item.pinShortcut, !shortcut.isEmpty {
+                Text("⌥\(shortcut)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(colorScheme == .dark ? HopClipSurface.brandBlueTextDark : HopClipSurface.brandBlueTextLight)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(HopClipSurface.selectedRowFill(for: colorScheme))
+                    )
+                    .fixedSize()
+            } else if rowIndex < 9 {
                 Text("⌘\(rowIndex + 1)")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)

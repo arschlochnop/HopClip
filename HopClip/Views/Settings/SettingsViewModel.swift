@@ -23,6 +23,7 @@ final class SettingsViewModel: ObservableObject {
     private let onOCREnabledChanged: (Bool) -> Void
     private let onPositionModeChanged: (PanelPositionMode) -> Void
     private let onAppearanceModeChanged: (PanelAppearanceMode) -> Void
+    private let onTagsChanged: () -> Void
 
     let launchAtLoginController: LaunchAtLoginController
     let updater: GitHubUpdateChecker
@@ -57,6 +58,12 @@ final class SettingsViewModel: ObservableObject {
 
     @Published private(set) var ignoredBundleIDs: [String] = []
     @Published var manualBundleIDInput: String = ""
+
+    // MARK: - 标签管理（v0.3.0）
+
+    @Published private(set) var tags: [ClipTag] = []
+    @Published var newTagNameInput: String = ""
+    @Published var newTagColorHex: String = ClipTag.presetColors[0]
 
     // MARK: - 存储（统计、清理策略、导出与清空）
 
@@ -94,7 +101,8 @@ final class SettingsViewModel: ObservableObject {
         onAccessibilityTrustChanged: @escaping (Bool) -> Void,
         onOCREnabledChanged: @escaping (Bool) -> Void = { _ in },
         onPositionModeChanged: @escaping (PanelPositionMode) -> Void = { _ in },
-        onAppearanceModeChanged: @escaping (PanelAppearanceMode) -> Void = { _ in }
+        onAppearanceModeChanged: @escaping (PanelAppearanceMode) -> Void = { _ in },
+        onTagsChanged: @escaping () -> Void = {}
     ) {
         self.storage = storage
         self.ignoredAppsStore = ignoredAppsStore
@@ -109,6 +117,7 @@ final class SettingsViewModel: ObservableObject {
         self.onOCREnabledChanged = onOCREnabledChanged
         self.onPositionModeChanged = onPositionModeChanged
         self.onAppearanceModeChanged = onAppearanceModeChanged
+        self.onTagsChanged = onTagsChanged
 
         self.panelPositionMode = PanelPositionStore.shared.mode
         self.panelAppearanceMode = PanelPositionStore.shared.appearanceMode
@@ -139,7 +148,66 @@ final class SettingsViewModel: ObservableObject {
         panelAppearanceMode = PanelPositionStore.shared.appearanceMode
         isOfflineOCREnabled = ocrSettingsStore.isEnabled
         ignoredBundleIDs = ignoredAppsStore.bundleIDs
+        refreshTags()
         refreshStats()
+    }
+
+    // MARK: - 标签管理（v0.3.0）
+
+    func refreshTags() {
+        Task { [weak self] in
+            guard let self else { return }
+            if let fetched = try? await self.storage.fetchAllTags() {
+                self.tags = fetched
+            }
+        }
+    }
+
+    func createTagFromSettings() {
+        let trimmed = newTagNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let color = newTagColorHex
+        newTagNameInput = ""
+
+        Task { [weak self] in
+            guard let self else { return }
+            if (try? await self.storage.createTag(name: trimmed, colorHex: color)) != nil {
+                self.refreshTags()
+                self.onTagsChanged()
+            }
+        }
+    }
+
+    func updateTagColor(_ tag: ClipTag, colorHex: String) {
+        Task { [weak self] in
+            guard let self else { return }
+            if (try? await self.storage.updateTag(id: tag.id, name: tag.name, colorHex: colorHex)) != nil {
+                self.refreshTags()
+                self.onTagsChanged()
+            }
+        }
+    }
+
+    func renameTag(_ tag: ClipTag, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != tag.name else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            if (try? await self.storage.updateTag(id: tag.id, name: trimmed, colorHex: tag.colorHex)) != nil {
+                self.refreshTags()
+                self.onTagsChanged()
+            }
+        }
+    }
+
+    func deleteTag(_ tag: ClipTag) {
+        Task { [weak self] in
+            guard let self else { return }
+            if (try? await self.storage.deleteTag(id: tag.id)) == true {
+                self.refreshTags()
+                self.onTagsChanged()
+            }
+        }
     }
 
     func refreshAccessibilityStatus() {

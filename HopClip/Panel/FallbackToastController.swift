@@ -46,7 +46,8 @@ final class FallbackToastController {
                 defer: false
             )
             newPanel.isFloatingPanel = true
-            newPanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 2)
+            // 略高于 FloatingPanel（.popUpMenu = 101），确保固定面板态或高图层配置窗前仍可见
+            newPanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
             newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
             newPanel.isOpaque = false
             newPanel.backgroundColor = .clear

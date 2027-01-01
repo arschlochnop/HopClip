@@ -33,6 +33,25 @@ struct PreviewSnapshot {
     let fileEntries: [PreviewFileEntry]
 }
 
+/// 面板内轻量浮层弹窗（标签选择器 / 别名与热键编辑），避免 SwiftUI popover 在 non-activating NSPanel 下抢焦点或误关闭
+enum PanelOverlay: Equatable {
+    case tagPicker(clipID: Int64)
+    case aliasEditor(clipID: Int64)
+}
+
+/// 预览区就地编辑模式
+enum InlineEditMode: Equatable {
+    case text(clipID: Int64, wasRichText: Bool)
+    case ocr(clipID: Int64)
+
+    var clipID: Int64 {
+        switch self {
+        case .text(let id, _), .ocr(let id):
+            return id
+        }
+    }
+}
+
 /// 独立预览状态容器：只驱动 PreviewPaneView，加载完成时绝不触发左侧 ClipListView 与顶部搜索/筛选栏重绘
 @MainActor
 final class PreviewStore: ObservableObject {
@@ -109,11 +128,23 @@ final class PanelViewModel: ObservableObject {
     @Published var pinnedFilterOnly: Bool = false
     @Published var selectedTimePreset: TimeRangePreset?
     @Published var selectedAppSource: AppSource?
+    @Published var selectedTagFilter: ClipTag?
     @Published private(set) var availableAppSources: [AppSource] = []
+    @Published private(set) var availableTags: [ClipTag] = []
+    /// 当前已加载列表页每个条目对应的标签集合（单条批量查询，避免 N+1）
+    @Published private(set) var tagsByClipID: [Int64: [ClipTag]] = [:]
 
     /// 弹窗定位模式与固定窗口状态
     @Published var positionMode: PanelPositionMode = PanelPositionStore.shared.mode
     @Published var isWindowPinned: Bool = false
+
+    /// 面板内浮层弹窗与就地编辑态（v0.3.0）
+    @Published var activeOverlay: PanelOverlay?
+    @Published private(set) var inlineEditMode: InlineEditMode?
+    @Published var inlineEditDraft: String = ""
+
+    var isEditingInline: Bool { inlineEditMode != nil }
+    var isInputCapturedBySubEditor: Bool { inlineEditMode != nil || activeOverlay != nil }
 
     @Published private(set) var activeQuery: SearchQuery = SearchQuery(rawText: "")
     @Published private(set) var items: [ClipListItem] = []
@@ -133,6 +164,7 @@ final class PanelViewModel: ObservableObject {
             || pinnedFilterOnly
             || selectedTimePreset != nil
             || selectedAppSource != nil
+            || selectedTagFilter != nil
     }
 
     // MARK: - 内部任务、分页状态与轻量预览缓存
@@ -203,12 +235,19 @@ final class PanelViewModel: ObservableObject {
         reloadFromStart(rawQuery: searchText)
     }
 
+    func setTagFilter(_ tag: ClipTag?) {
+        guard selectedTagFilter?.id != tag?.id else { return }
+        selectedTagFilter = tag
+        reloadFromStart(rawQuery: searchText)
+    }
+
     func resetAllFilters() {
         searchDebounceTask?.cancel()
         selectedTypeFilter = nil
         pinnedFilterOnly = false
         selectedTimePreset = nil
         selectedAppSource = nil
+        selectedTagFilter = nil
         if !searchText.isEmpty {
             searchText = ""
         }
@@ -217,10 +256,13 @@ final class PanelViewModel: ObservableObject {
 
     // MARK: - 面板生命周期
 
-    /// 面板即将唤出：同步定位偏好、拉取来源应用列表、加载首屏 50 条与异步总数
+    /// 面板即将唤出：同步定位偏好、拉取来源应用与标签列表、加载首屏 50 条与异步总数
     func onPanelWillShow() {
         isPanelVisible = true
         positionMode = PanelPositionStore.shared.mode
+        activeOverlay = nil
+        inlineEditMode = nil
+        inlineEditDraft = ""
         PointerHoverGate.shared.syncCurrentLocation()
         searchDebounceTask?.cancel()
         clearPreviewCache()
@@ -229,17 +271,22 @@ final class PanelViewModel: ObservableObject {
             pinnedFilterOnly = false
             selectedTimePreset = nil
             selectedAppSource = nil
+            selectedTagFilter = nil
             if !searchText.isEmpty {
                 searchText = ""
             }
         }
         refreshAppSourcesAsync()
+        refreshTagsListAsync()
         reloadFromStart(rawQuery: searchText)
     }
 
     /// 面板已完全隐藏：取消在途任务并释放预览大图、大文本与列表状态，控制后台常驻内存
     func onPanelDidHide() {
         isPanelVisible = false
+        activeOverlay = nil
+        inlineEditMode = nil
+        inlineEditDraft = ""
         searchDebounceTask?.cancel()
         loadPageTask?.cancel()
         previewTask?.cancel()
@@ -248,6 +295,7 @@ final class PanelViewModel: ObservableObject {
 
         activeQuery = SearchQuery(rawText: "")
         items = []
+        tagsByClipID = [:]
         nextCursor = nil
         hasMore = false
         isLoadingPage = false
@@ -293,6 +341,38 @@ final class PanelViewModel: ObservableObject {
             guard let self else { return }
             if let sources = try? await self.storage.fetchAppSources(), !Task.isCancelled {
                 self.availableAppSources = Array(sources.prefix(20))
+            }
+        }
+    }
+
+    func refreshTagsListAsync() {
+        Task { [weak self] in
+            guard let self else { return }
+            if let tags = try? await self.storage.fetchAllTags() {
+                self.availableTags = tags
+                if let current = self.selectedTagFilter,
+                   !tags.contains(where: { $0.id == current.id }) {
+                    self.selectedTagFilter = nil
+                }
+            }
+        }
+    }
+
+    private func loadTagsForClipsAsync(_ clipIDs: [Int64], merge: Bool) {
+        guard !clipIDs.isEmpty else {
+            if !merge { tagsByClipID = [:] }
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            if let fetched = try? await self.storage.fetchTags(forClipIDs: clipIDs) {
+                if merge {
+                    for (k, v) in fetched {
+                        self.tagsByClipID[k] = v
+                    }
+                } else {
+                    self.tagsByClipID = fetched
+                }
             }
         }
     }
@@ -358,13 +438,20 @@ final class PanelViewModel: ObservableObject {
             }
         }()
 
+        var mergedTags = parsed.tagFilters
+        if let selectedTag = selectedTagFilter,
+           !mergedTags.contains(where: { $0.caseInsensitiveCompare(selectedTag.name) == .orderedSame }) {
+            mergedTags.append(selectedTag.name)
+        }
+
         return SearchQuery(
             rawText: rawQuery,
             keywords: parsed.keywords,
             appFilters: mergedApps,
             typeFilter: mergedType,
             pinnedOnly: mergedPinned,
-            timeRange: mergedTimeRange
+            timeRange: mergedTimeRange,
+            tagFilters: mergedTags
         )
     }
 
@@ -398,6 +485,7 @@ final class PanelViewModel: ObservableObject {
                 self.isLoadingPage = false
                 self.emptyStateMessage = effectiveQuery.isEmpty ? "暂无剪贴板历史" : "没有匹配的结果"
                 self.restoreOrSelectFirst(preferredID: preferredSelectedID)
+                self.loadTagsForClipsAsync(page.items.map(\.id), merge: false)
 
                 self.refreshCountAsync(for: effectiveQuery)
             } catch {
@@ -435,6 +523,7 @@ final class PanelViewModel: ObservableObject {
                 self.nextCursor = page.nextCursor
                 self.hasMore = page.hasMore
                 self.isLoadingPage = false
+                self.loadTagsForClipsAsync(uniqueNewItems.map(\.id), merge: true)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoadingPage = false
@@ -461,6 +550,12 @@ final class PanelViewModel: ObservableObject {
 
     func select(id: Int64?, fromKeyboard: Bool = false) {
         guard selectedID != id else { return }
+        // 切换条目时自动退出就地编辑态并关闭弹窗
+        if inlineEditMode?.clipID != id {
+            inlineEditMode = nil
+            inlineEditDraft = ""
+        }
+        activeOverlay = nil
         selectedID = id
         if fromKeyboard {
             keyboardScrollTrigger &+= 1
@@ -825,6 +920,174 @@ final class PanelViewModel: ObservableObject {
                 self.refreshCountAsync(for: self.activeQuery)
             } catch {
                 // 静默忽略单次失败
+            }
+        }
+    }
+
+    // MARK: - v0.3.0 浮层弹窗、标签、别名热键与就地编辑
+
+    func openTagPicker(for clipID: Int64) {
+        select(id: clipID)
+        refreshTagsListAsync()
+        activeOverlay = .tagPicker(clipID: clipID)
+    }
+
+    func openAliasEditor(for clipID: Int64) {
+        select(id: clipID)
+        activeOverlay = .aliasEditor(clipID: clipID)
+    }
+
+    func closeOverlay() {
+        activeOverlay = nil
+    }
+
+    func tags(for clipID: Int64) -> [ClipTag] {
+        tagsByClipID[clipID] ?? []
+    }
+
+    func toggleTag(_ tag: ClipTag, on clipID: Int64) {
+        let current = tagsByClipID[clipID] ?? []
+        let currentlyAssigned = current.contains(where: { $0.id == tag.id })
+        let nextAssigned = !currentlyAssigned
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.storage.setTagAssigned(clipID: clipID, tagID: tag.id, assigned: nextAssigned)
+                let refreshed = try await self.storage.fetchTags(forClipIDs: [clipID])
+                self.tagsByClipID[clipID] = refreshed[clipID] ?? []
+                if self.selectedTagFilter != nil {
+                    self.reloadFromStart(rawQuery: self.searchText, preferredSelectedID: clipID)
+                }
+            } catch {
+                self.onToastMessage?("更新标签失败")
+            }
+        }
+    }
+
+    func createAndAssignTag(name: String, colorHex: String, to clipID: Int64) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let tag = try await self.storage.createTag(name: trimmed, colorHex: colorHex)
+                try await self.storage.setTagAssigned(clipID: clipID, tagID: tag.id, assigned: true)
+                self.availableTags = (try? await self.storage.fetchAllTags()) ?? self.availableTags
+                let refreshed = try await self.storage.fetchTags(forClipIDs: [clipID])
+                self.tagsByClipID[clipID] = refreshed[clipID] ?? []
+                self.onToastMessage?("已添加标签「\(tag.name)」")
+            } catch {
+                self.onToastMessage?("创建标签失败")
+            }
+        }
+    }
+
+    func saveAliasAndShortcut(for clipID: Int64, title: String, shortcut: String) {
+        previewMemoryCache.removeValue(forKey: clipID)
+        activeOverlay = nil
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.storage.updateAliasAndShortcut(
+                    id: clipID,
+                    title: title,
+                    pinShortcut: shortcut
+                )
+                self.reloadFromStart(rawQuery: self.searchText, preferredSelectedID: clipID)
+                self.onToastMessage?("已保存别名与专属热键")
+            } catch {
+                self.onToastMessage?("保存别名失败")
+            }
+        }
+    }
+
+    /// 面板内按 ⌥+字母/数字 时触发绑定该热键的置顶条目粘贴
+    func performPinShortcut(_ key: String) {
+        Task { [weak self] in
+            guard let self else { return }
+            if let item = try? await self.storage.fetchItem(byPinShortcut: key) {
+                self.pasteItem(id: item.id, asPlainText: false)
+            }
+        }
+    }
+
+    func beginInlineEdit(for clipID: Int64) {
+        activeOverlay = nil
+        select(id: clipID)
+
+        Task { [weak self] in
+            guard let self else { return }
+            guard let detail = try? await self.storage.fetchItem(id: clipID) else { return }
+            switch detail.type {
+            case .text, .richText:
+                let fullText = (try? await self.storage.loadFullText(for: detail)) ?? detail.textContent ?? ""
+                self.inlineEditDraft = fullText
+                self.inlineEditMode = .text(clipID: clipID, wasRichText: detail.type == .richText)
+            case .image:
+                self.inlineEditDraft = detail.ocrText ?? ""
+                self.inlineEditMode = .ocr(clipID: clipID)
+            case .file:
+                self.onToastMessage?("文件引用不支持直接编辑路径，可点「别名」添加备注")
+            }
+        }
+    }
+
+    func cancelInlineEdit() {
+        inlineEditMode = nil
+        inlineEditDraft = ""
+    }
+
+    func saveInlineEdit(andPaste: Bool) {
+        guard let mode = inlineEditMode else { return }
+        let draft = inlineEditDraft
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                switch mode {
+                case .text(let clipID, _):
+                    let result = try await self.storage.updateTextContent(id: clipID, newText: draft)
+                    switch result {
+                    case .updated(let updated):
+                        self.inlineEditMode = nil
+                        self.inlineEditDraft = ""
+                        self.previewMemoryCache.removeValue(forKey: clipID)
+                        self.reloadFromStart(rawQuery: self.searchText, preferredSelectedID: updated.id)
+                        if andPaste {
+                            self.pasteItem(id: updated.id, asPlainText: false)
+                        } else {
+                            self.onToastMessage?("已保存修改并更新全文索引")
+                        }
+                    case .duplicateConflict(let existing):
+                        self.inlineEditMode = nil
+                        self.inlineEditDraft = ""
+                        self.onToastMessage?("历史中已存在相同内容，已定位到该条目")
+                        self.reloadFromStart(rawQuery: self.searchText, preferredSelectedID: existing.id)
+                        if andPaste {
+                            self.pasteItem(id: existing.id, asPlainText: false)
+                        }
+                    case .notFound:
+                        self.inlineEditMode = nil
+                        self.inlineEditDraft = ""
+                    }
+
+                case .ocr(let clipID):
+                    _ = try await self.storage.updateOCRText(id: clipID, newOCRText: draft)
+                    self.inlineEditMode = nil
+                    self.inlineEditDraft = ""
+                    self.previewMemoryCache.removeValue(forKey: clipID)
+                    self.reloadFromStart(rawQuery: self.searchText, preferredSelectedID: clipID)
+                    if andPaste {
+                        self.copyOCRText(for: clipID)
+                    } else {
+                        self.onToastMessage?("已保存 OCR 纠错并更新全文索引")
+                    }
+                }
+            } catch {
+                self.onToastMessage?("保存编辑失败")
             }
         }
     }

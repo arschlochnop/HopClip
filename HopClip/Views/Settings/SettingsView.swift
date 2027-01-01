@@ -66,6 +66,11 @@ struct SettingsView: View {
                     Label("隐私", systemImage: "hand.raised")
                 }
 
+            TagsSettingsTab(viewModel: viewModel)
+                .tabItem {
+                    Label("标签", systemImage: "tag")
+                }
+
             StorageSettingsTab(viewModel: viewModel)
                 .tabItem {
                     Label("存储", systemImage: "externaldrive")
@@ -217,6 +222,172 @@ private struct PrivacySettingsTab: View {
             }
         }
         .padding(16)
+    }
+}
+
+// MARK: - 2.5 标签管理标签页（自定义分组/标签：新建、改色、重命名、删除）
+
+private struct TagsSettingsTab: View {
+    @ObservedObject var viewModel: SettingsViewModel
+    @State private var renamingTagID: Int64?
+    @State private var renameDraft: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("使用标签对历史条目归类（如「工作」「常用命令」「地址信息」）。删除标签仅移除关联关系，不会删除历史条目。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if viewModel.tags.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "tag")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.tertiary)
+                    Text("还没有自定义标签")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("在下方新建一个标签，或在历史面板预览区点击「+ 标签」直接创建。")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                )
+            } else {
+                List {
+                    ForEach(viewModel.tags) { tag in
+                        HStack(spacing: 10) {
+                            Menu {
+                                ForEach(ClipTag.presetColors, id: \.self) { hex in
+                                    Button {
+                                        viewModel.updateTagColor(tag, colorHex: hex)
+                                    } label: {
+                                        Label(
+                                            tagColorName(hex) + (tag.colorHex.caseInsensitiveCompare(hex) == .orderedSame ? "（当前）" : ""),
+                                            systemImage: "circle.fill"
+                                        )
+                                    }
+                                }
+                            } label: {
+                                Circle()
+                                    .fill(Color(hex: tag.colorHex))
+                                    .frame(width: 12, height: 12)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.8)
+                                    )
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .help("点击修改标签颜色")
+
+                            if renamingTagID == tag.id {
+                                TextField("标签名称", text: $renameDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onSubmit {
+                                        viewModel.renameTag(tag, newName: renameDraft)
+                                        renamingTagID = nil
+                                    }
+
+                                Button("保存") {
+                                    viewModel.renameTag(tag, newName: renameDraft)
+                                    renamingTagID = nil
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+
+                                Button("取消") {
+                                    renamingTagID = nil
+                                }
+                                .controlSize(.small)
+                            } else {
+                                Text(tag.name)
+                                    .font(.system(size: 13))
+
+                                Spacer()
+
+                                Button {
+                                    renamingTagID = tag.id
+                                    renameDraft = tag.name
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("重命名标签")
+
+                                Button {
+                                    viewModel.deleteTag(tag)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("删除标签")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                .listStyle(.bordered(alternatesRowBackgrounds: true))
+            }
+
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    ForEach(ClipTag.presetColors, id: \.self) { hex in
+                        Button {
+                            viewModel.newTagColorHex = hex
+                        } label: {
+                            Circle()
+                                .fill(Color(hex: hex))
+                                .frame(width: 14, height: 14)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            Color.primary.opacity(viewModel.newTagColorHex == hex ? 0.85 : 0.15),
+                                            lineWidth: viewModel.newTagColorHex == hex ? 2 : 0.8
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(tagColorName(hex))
+                    }
+                }
+
+                TextField("新标签名称（如 工作、常用命令）", text: $viewModel.newTagNameInput)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        viewModel.createTagFromSettings()
+                    }
+
+                Button("添加") {
+                    viewModel.createTagFromSettings()
+                }
+                .disabled(viewModel.newTagNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(16)
+        .onAppear {
+            viewModel.refreshTags()
+        }
+    }
+
+    private func tagColorName(_ hex: String) -> String {
+        switch hex.uppercased() {
+        case "#38BDF8": return "天空蓝"
+        case "#34D399": return "翡翠绿"
+        case "#FBBF24": return "暖琥珀"
+        case "#F472B6": return "玫瑰粉"
+        case "#A78BFA": return "薰衣草紫"
+        case "#FB7185": return "珊瑚红"
+        default: return hex
+        }
     }
 }
 

@@ -187,8 +187,9 @@ final class FloatingPanel: NSPanel {
         )
 
         self.isFloatingPanel = true
-        // 位于普通窗口之上，且不抢占系统应用焦点
-        self.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+        // 使用 .popUpMenu 层级（101），确保位于模态配置窗（8）、Utility 面板（19）、状态栏浮窗（25~28）等所有常规/浮动窗口之上，
+        // 同时仍允许面板内 NSMenu 下拉菜单、中文 IME 候选框与 Tooltip（103）正常覆盖在面板上方
+        self.level = .popUpMenu
         self.collectionBehavior = [
             .canJoinAllSpaces,
             .fullScreenAuxiliary,
@@ -302,6 +303,7 @@ final class FloatingPanel: NSPanel {
         }
 
         alphaValue = 0.0
+        level = .popUpMenu
         orderFrontRegardless()
         makeKey()
 
